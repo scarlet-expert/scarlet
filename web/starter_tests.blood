@@ -1,247 +1,365 @@
-/// Reducer and view tests for the island. No browser needed:
-/// drive `on` directly and render the view to HTML.
+/// Tests (blood-web v4 TestApp harness). Slice 1 = Projects, slice 2 = Rules.
+/// boot() replies to the two mount fetches (/projects list, /state snapshot).
 namespace starter
 
-priv fn send(mut s: State, msg: Msg, value: str) {
-    let cmds = web.Cmds.new<Msg>()
-    let _ = on(mut s, msg, web.Event.text(web.EVENT_CLICK, value), mut cmds)
+priv const EMPTY_STATE: str = "{\"facts\":[],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const ONE_PROJECT: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null}]"
+
+priv const TWO_PROJECTS: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null},{\"id\":2,\"name\":\"Beta\",\"status\":\"paused\",\"due\":\"2027-01-15\"}]"
+
+priv const FIXTURE: str = "{\"facts\":[\"raining\",\"going_outside\"],\"rules\":[{\"name\":\"Rain wets the ground\",\"conditions\":[{\"atom\":\"raining\",\"negated\":false}],\"conclusion\":\"ground_wet\"},{\"name\":\"Wet ground means umbrella\",\"conditions\":[{\"atom\":\"ground_wet\",\"negated\":false},{\"atom\":\"going_outside\",\"negated\":false}],\"conclusion\":\"need_umbrella\"},{\"name\":\"Dry weather needs no umbrella\",\"conditions\":[{\"atom\":\"raining\",\"negated\":true},{\"atom\":\"going_outside\",\"negated\":false}],\"conclusion\":\"no_umbrella_needed\"}]}"
+
+priv fn boot(mut t: web.TestApp<State, Msg>, projects_json: str) {
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, projects_json)
+        } else if req.url == "/state" {
+            t.reply_text(id, 200u16, EMPTY_STATE)
+        }
+    }
 }
 
-priv fn html(s: State) -> str {
-    let v = web.View.new<Msg>()
-    draw(s, mut v)
-    v.render_html(.Static)
+priv fn find_req(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> {
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == url { return .Some(id) }
+    }
+    .None
 }
 
-test "project create, edit, delete" {
-    let s = State.empty()
-    send(mut s, .DraftName, "Website redo")
-    send(mut s, .DraftStatus, "active")
-    send(mut s, .DraftDue, "2026-01-31")
-    send(mut s, .Save, "")
-    assert s.projects.len() == 1u64
-    assert s.projects[0].name == "Website redo"
-    assert s.draft_name == ""
-
-    send(mut s, .Edit(1u64), "")
-    assert s.editing == 1u64
-    send(mut s, .DraftName, "Website relaunch")
-    send(mut s, .Save, "")
-    assert s.projects[0].name == "Website relaunch"
-    assert s.editing == 0u64
-
-    // Delete is two-step: first click arms the confirmation, second confirms.
-    send(mut s, .Delete(1u64), "")
-    assert s.projects.len() == 1u64
-    assert s.confirm_project_delete == 1u64
-    send(mut s, .Delete(1u64), "")
-    assert s.projects.len() == 0u64
-    assert s.confirm_project_delete == 0u64
+test "mount fires the projects and state fetches" {
+    let t = web.TestApp.new(app(), ())?
+    assert t.fetches().len() == 2u64
+    let (_id0, req0) = t.fetches()[0u64]
+    let (_id1, req1) = t.fetches()[1u64]
+    assert req0.url == "/projects"
+    assert req0.method == .Get
+    assert req1.url == "/state"
+    assert req1.method == .Get
 }
 
-test "save rejects an empty name" {
-    let s = State.empty()
-    send(mut s, .Save, "")
-    assert s.projects.len() == 0u64
+test "projects render after the server reply" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, TWO_PROJECTS)
+    let html = t.render_html()
+    assert html.contains("Alpha")
+    assert html.contains("Beta")
+    assert html.contains("2027-01-15")
+    assert t.state().next_id == 3u64
 }
 
-test "rules: example, forward chaining, backward proof" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    assert s.rules.len() == 2u64
-    send(mut s, .FactInput, "rainy")
-    send(mut s, .AssertFact, "")
-    send(mut s, .RunForward, "")
-    assert s.derived.contains("wet_roads")
-    assert s.derived.contains("umbrellas")
-
-    send(mut s, .GoalInput, "umbrellas")
-    send(mut s, .ProveGoal, "")
-    assert s.proof == "Proved"
-    send(mut s, .GoalInput, "snow_days")
-    send(mut s, .ProveGoal, "")
-    assert s.proof == "Not proved"
+test "save posts a new project and renders the reply" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.DraftName("Gamma"))
+    t.send(.Save)
+    let pending = t.pending_fetches()
+    assert pending.len() == 1u64
+    let (save_id, save_req) = pending[0u64]
+    assert save_req.url == "/projects"
+    assert save_req.method == .Post
+    t.reply_text(save_id, 201u16, "{\"id\":7,\"name\":\"Gamma\",\"status\":\"active\",\"due\":null}")
+    let html = t.render_html()
+    assert html.contains("Gamma")
+    assert html.contains("Project added")
+    assert t.state().draft_name == ""
+    assert t.state().next_id == 8u64
 }
 
-test "custom rule with negated condition" {
-    let s = State.empty()
-    send(mut s, .RuleName, "dry day")
-    send(mut s, .AddCondition, "")
-    send(mut s, .CondInput(0u64), "rainy")
-    send(mut s, .ToggleCondNot(0u64), "")
-    send(mut s, .Conclusion, "dry_day")
-    send(mut s, .AddRule, "")
-    assert s.rules.len() == 1u64
-    send(mut s, .RunForward, "")
-    assert s.derived.contains("dry_day")
+test "save rejects an empty name without firing a fetch" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    let before = t.fetches().len()
+    t.send(.Save)
+    assert t.fetches().len() == before
+    assert t.render_html().contains("Project name is required")
 }
 
-test "rule editing updates in place" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    assert s.rules.len() == 2u64
-    // Edit the first rule
-    send(mut s, .EditRule(0u64), "")
-    assert s.editing_rule.is_some()
-    assert s.rule_name == "wet roads"
-    // Change the conclusion
-    send(mut s, .Conclusion, "slippery_roads")
-    send(mut s, .AddRule, "")
-    assert s.rules.len() == 2u64
-    assert s.rules[0].conclusion == "slippery_roads"
-    assert s.editing_rule.is_none()
+test "delete is two-step and removes after the server reply" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, ONE_PROJECT)
+    t.send(.Delete(1u64))
+    assert t.state().confirm_project_delete == 1u64
+    assert t.render_html().contains("Alpha")
+    assert t.render_html().contains("Confirm?")
+    t.send(.Delete(1u64))
+    let pending = t.pending_fetches()
+    assert pending.len() == 1u64
+    let (del_id, del_req) = pending[0u64]
+    assert del_req.url == "/projects/1"
+    assert del_req.method == .Delete
+    t.reply_text(del_id, 200u16, "")
+    assert t.render_html().contains("No projects yet")
+    assert t.render_html().contains("Project deleted")
 }
 
-test "rule deletion removes from list" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    assert s.rules.len() == 2u64
-    send(mut s, .DeleteRule(0u64), "")
-    assert s.rules.len() == 1u64
-    assert s.rules[0].name == "umbrellas"
+test "delete cancel disarms without firing a fetch" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, ONE_PROJECT)
+    t.send(.Delete(1u64))
+    t.send(.CancelProjectDelete)
+    assert t.state().confirm_project_delete == 0u64
+    assert t.pending_fetches().len() == 0u64
+    assert t.render_html().contains("Alpha")
 }
 
-test "proof trace shows backward chaining steps" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    send(mut s, .GoalInput, "umbrellas")
-    send(mut s, .ProveGoal, "")
-    assert s.proof == "Proved"
-    assert s.proof_trace.len() > 0u64
-    // First step should be trying to prove the goal
-    assert s.proof_trace[0].goal == "umbrellas"
+test "toast auto-expires via the declarative timer" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Save)
+    assert t.render_html().contains("Project name is required")
+    t.tick("toast-1")
+    assert t.render_html().contains("Project name is required") == false
 }
 
-test "view renders the shell and each screen" {
-    let s = State.empty()
-    let projects_html = html(s)
-    assert projects_html.contains("Scarlet")
-    assert projects_html.contains("Projects")
-    assert projects_html.contains("data-bw-theme")
-    assert projects_html.contains("btn primary")
-
-    send(mut s, .Go(.Rules), "")
-    let rules_html = html(s)
-    assert rules_html.contains("Rules — Admin Console")
-
-    send(mut s, .Go(.Wizard), "")
-    let wizard_html = html(s)
-    assert wizard_html.contains("Guided Wizard")
-
-    send(mut s, .Go(.Assistant), "")
-    let assistant_html = html(s)
-    assert assistant_html.contains("Assistant")
-
-    send(mut s, .Go(.Settings), "")
-    let settings_html = html(s)
-    assert settings_html.contains("Settings")
+test "offline server surfaces an error toast" {
+    let t = web.TestApp.new(app(), ())?
+    let (list_id, _r) = t.fetches()[0u64]
+    t.reply_error(list_id, .Offline)
+    assert t.render_html().contains("Could not reach the server")
 }
 
-test "project delete cancel disarms the confirmation" {
-    let s = State.empty()
-    send(mut s, .DraftName, "Temp")
-    send(mut s, .Save, "")
-    send(mut s, .Delete(1u64), "")
-    assert s.confirm_project_delete == 1u64
-    send(mut s, .CancelProjectDelete, "")
-    assert s.confirm_project_delete == 0u64
-    assert s.projects.len() == 1u64
+test "all screens render" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Wizard))
+    assert t.render_html().contains("Guided Wizard")
+    t.send(.Go(.Assistant))
+    assert t.render_html().contains("Assistant")
+    t.send(.Go(.Settings))
+    assert t.render_html().contains("Settings")
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("Rules — Admin Console")
+    t.send(.Go(.Projects))
+    assert t.render_html().contains("Projects")
 }
 
-test "rule builder shows an If row from the start" {
-    let s = State.empty()
-    send(mut s, .Go(.Rules), "")
-    let rules_html = html(s)
-    assert rules_html.contains("condition, e.g. rainy")
+test "example rules chain forward and prove goals" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    let html = t.render_html()
+    assert html.contains("wet roads")
+    assert html.contains("Rules (2)")
+    t.send(.RunForward)
+    assert t.render_html().contains("Derived facts (3)")
+    t.send(.GoalInput("umbrellas"))
+    t.send(.ProveGoal)
+    assert t.render_html().contains("Proved")
+    assert t.render_html().contains("Proof path")
+    t.send(.GoalInput("snow_days"))
+    t.send(.ProveGoal)
+    assert t.render_html().contains("Not proved")
 }
 
-test "rule list shows rule names" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    send(mut s, .Go(.Rules), "")
-    let rules_html = html(s)
-    // "wet roads" (with a space) appears only in the rule name.
-    assert rules_html.contains("wet roads")
+test "demo load replaces state from the fixture" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadDemo)
+    match find_req(t, "/fixture/golden") {
+        .Some(fid) => { t.reply_text(fid, 200u16, FIXTURE) },
+        .None => {},
+    }
+    let html = t.render_html()
+    assert html.contains("Rain wets the ground")
+    assert html.contains("Demo loaded: 3 rules, 2 facts")
+    assert html.contains("Facts (2)")
 }
 
-test "rule search matches names and shows a no-match state" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    send(mut s, .Go(.Rules), "")
-    send(mut s, .RuleSearch, "wet roads")
-    let by_name = html(s)
-    assert by_name.contains("if rainy then wet_roads")
-    send(mut s, .RuleSearch, "zzz")
-    let no_match = html(s)
-    assert no_match.contains("No rules match")
+test "rule builder adds a rule and validation updates" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.RuleName("Wear a coat"))
+    t.send(.CondInput(0u64, "cold"))
+    t.send(.Conclusion("wear_coat"))
+    t.send(.AddRule)
+    let html = t.render_html()
+    assert html.contains("if cold then wear_coat")
+    assert html.contains("Rule added")
+    assert html.contains("Rules (1)")
+    assert html.contains("warning(s)")
 }
 
-test "derived facts list is labeled" {
-    let s = State.empty()
-    send(mut s, .LoadExample, "")
-    send(mut s, .RunForward, "")
-    send(mut s, .Go(.Rules), "")
-    let rules_html = html(s)
-    assert rules_html.contains("Derived facts")
+test "search filters by name and shows a no-match state" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    t.send(.RuleSearch("wet roads"))
+    let html = t.render_html()
+    assert html.contains("Rules (1 of 2)")
+    assert html.contains("if rainy then wet_roads")
+    t.send(.RuleSearch("zzz"))
+    assert t.render_html().contains("No rules match")
 }
 
-test "toast dismisses on the next interaction" {
-    let s = State.empty()
-    send(mut s, .FactInput, "rainy")
-    send(mut s, .AssertFact, "")
-    assert s.toast.len() > 0u64
-    send(mut s, .Go(.Projects), "")
-    assert s.toast == ""
+test "sandbox runs additively over real facts" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    t.send(.ToggleSandbox)
+    t.send(.SandboxInput("windy"))
+    t.send(.SandboxRun)
+    let html = t.render_html()
+    assert html.contains("Derived:")
+    assert html.contains("windy")
+    assert html.contains("umbrellas")
 }
 
-test "export shows a confirmation toast" {
-    let s = State.empty()
-    send(mut s, .ExportState, "")
-    assert s.toast.contains("clipboard")
+test "ruleset mutations persist to /state" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    match find_req(t, "/state") {
+        .Some(id) => {
+            let pending = t.pending_fetches()
+            let found = false
+            for i in 0..pending.len() {
+                let (pid, req) = pending[i]
+                if pid == id { found = req.method == .Put }
+            }
+            assert found
+            t.reply_text(id, 200u16, "")
+        },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("Could not save state") == false
 }
 
-test "import failure shows an error toast" {
-    let s = State.empty()
-    send(mut s, .ImportText, "not json")
-    send(mut s, .ImportState, "")
-    assert s.toast.contains("Import failed")
+test "wizard start posts to /wizard and surfaces errors" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("umbrella advice"))
+    t.send(.WizardStart)
+    match find_req(t, "/wizard") {
+        .Some(id) => {
+            let pending = t.pending_fetches()
+            let is_post = false
+            for i in 0..pending.len() {
+                let (pid, req) = pending[i]
+                if pid == id { is_post = req.method == .Post }
+            }
+            assert is_post
+            t.reply_text(id, 200u16, "{\"question\":null,\"progress\":{\"current\":0,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[],\"filled_slots\":[],\"history\":[],\"error\":\"MISTRAL_API_KEY not set\"}")
+            assert t.render_html().contains("MISTRAL_API_KEY not set")
+        },
+        .None => { assert false },
+    }
 }
 
-test "wizard error surfaces instead of failing silently" {
-    let s = State.empty()
-    s.wizard_response_body = "{\"question\":null,\"progress\":{\"current\":0,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[],\"filled_slots\":[],\"history\":[],\"error\":\"MISTRAL_API_KEY not set\"}"
-    send(mut s, .WizardResponseReceived, "")
-    assert s.wizard_error.contains("MISTRAL_API_KEY")
+test "wizard applies a successful turn" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("umbrella advice"))
+    t.send(.WizardStart)
+    match find_req(t, "/wizard") {
+        .Some(id) => {
+            t.reply_text(id, 200u16, "{\"question\":{\"text\":\"Is it raining?\",\"slot_name\":\"raining\",\"question_type\":\"text\",\"options\":[]},\"progress\":{\"current\":1,\"total\":3},\"done\":false,\"result\":null,\"trace\":[{\"kind\":\"fire\",\"rule_name\":\"Rain wets the ground\",\"detail\":\"raining -> ground_wet\"}],\"facts\":[\"raining\"],\"filled_slots\":[\"raining\"],\"history\":[{\"question\":\"Is it raining?\",\"answer\":\"yes\",\"slot_name\":\"raining\"}],\"error\":null}")
+            let html = t.render_html()
+            assert html.contains("Is it raining?")
+            assert html.contains("Step 1 of 3")
+        },
+        .None => { assert false },
+    }
 }
 
-test "batch import failure shows a toast where the action happened" {
-    let s = State.empty()
-    s.batch_import_active = true
-    s.chat_response_body = "{\"message\":\"\",\"action\":null,\"error\":\"MISTRAL_API_KEY not set\"}"
-    send(mut s, .ChatResponseReceived, "")
-    assert s.toast.contains("Import failed")
-    assert s.batch_import_active == false
+test "assistant send posts chat and renders the reply" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Assistant))
+    t.send(.ChatInput("hello"))
+    t.send(.ChatSend)
+    match find_req(t, "/chat") {
+        .Some(id) => {
+            t.reply_text(id, 200u16, "{\"message\":\"Hi! How can I help?\",\"action\":null,\"error\":null}")
+            let html = t.render_html()
+            assert html.contains("hello")
+            assert html.contains("Hi! How can I help?")
+        },
+        .None => { assert false },
+    }
 }
 
-test "projects load from the local storage cache" {
-    let s = State.empty()
-    s.projects_store_body = "{\"next_id\":5,\"projects\":[{\"id\":1,\"name\":\"A\",\"status\":\"active\",\"due\":\"\"}]}"
-    send(mut s, .ProjectsLoaded, "")
-    assert s.projects.len() == 1u64
-    assert s.projects[0].name == "A"
-    assert s.next_id == 5u64
-    assert s.projects_loaded == true
+test "assistant error replies render as error bubbles" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Assistant))
+    t.send(.ChatInput("hi"))
+    t.send(.ChatSend)
+    match find_req(t, "/chat") {
+        .Some(id) => {
+            t.reply_text(id, 200u16, "{\"message\":\"\",\"action\":null,\"error\":\"MISTRAL_API_KEY not set\"}")
+            let html = t.render_html()
+            assert html.contains("MISTRAL_API_KEY not set")
+            assert html.contains("chat-error")
+        },
+        .None => { assert false },
+    }
 }
 
-test "state cache applies only until the server snapshot arrives" {
-    let s = State.empty()
-    s.state_storage_body = "{\"facts\":[\"cached\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
-    send(mut s, .StateStorageLoaded, "")
-    assert s.facts.contains("cached")
-    assert s.state_loaded == true
-    // Server snapshot arrives later and wins.
-    s.state_load_body = "{\"facts\":[\"server\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
-    send(mut s, .StateLoadResponse, "")
-    assert s.facts.contains("server")
-    assert s.facts.contains("cached") == false
+test "export tap carries the snapshot json" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Settings))
+    let html = t.render_html()
+    assert html.contains("data-bw-tap")
+    assert html.contains("data-bw-copy")
+}
+
+test "import applies a valid snapshot" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Settings))
+    t.send(.ImportText("{\"facts\":[\"imported\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"))
+    t.send(.ImportState)
+    assert t.render_html().contains("State imported")
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("imported")
+}
+
+test "import rejects invalid json" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Settings))
+    t.send(.ImportText("not json"))
+    t.send(.ImportState)
+    assert t.render_html().contains("Import failed: invalid state JSON")
+}
+
+test "undo restores the previous ruleset" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    assert t.render_html().contains("Rules (2)")
+    t.send(.Go(.Settings))
+    t.send(.Undo)
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("Rules (0)")
+}
+
+test "batch import outcome toast appears on settings" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Settings))
+    t.send(.BatchImportText("if sunny then wear_sunglasses"))
+    t.send(.BatchImportRun)
+    match find_req(t, "/chat") {
+        .Some(id) => {
+            t.reply_text(id, 200u16, "{\"message\":\"\",\"action\":null,\"error\":\"MISTRAL_API_KEY not set\"}")
+            assert t.render_html().contains("Import failed: MISTRAL_API_KEY not set")
+        },
+        .None => { assert false },
+    }
 }

@@ -5,29 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Scarlet</title>
   <link rel="icon" href="data:,">
-  <!-- blood-web theme init (no FOUC): restore data-theme from localStorage,
-       falling back to the system preference. Mirrors web.Head.theme_init. -->
-  <script>try{var t=localStorage.getItem('bw-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}</script>
+  <!-- no-FOUC theme init: v4 taps persist the theme under localStorage
+       "bw:data-theme" (Tap.DocAttr remember); fall back to system preference. -->
+  <script>try{var t=localStorage.getItem('bw:data-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}</script>
   <link rel="stylesheet" href="palette.css">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <div id="app"></div>
-  <script type="module">
-    import { mountWasm } from "./blood-dom.min.js";
-    // Workaround: blood-dom's capture-phase pointer listeners trigger re-renders
-    // that replace DOM nodes mid-selection, preventing text selection.
-    // Stop pointer event propagation on chat messages so native selection works.
-    for (const evt of ["pointerdown", "pointermove", "pointerup"]) {
-      document.addEventListener(evt, (e) => {
-        if (e.target.closest(".chat-msg")) {
-          e.stopPropagation();
-        }
-      }, { capture: true });
-    }
-    mountWasm("starter.wasm", document.getElementById("app")).catch((err) => {
-      document.getElementById("app").textContent = "Failed to start the app: " + err;
-    });
-  </script>
+  <!-- blood-web v4 host: boot discovers [data-bw-island] roots and hydrates the
+       zero-import wasm module; feat="net" preloads the lazy net chunk (fetch). -->
+  <div data-bw-island="scarlet" data-bw-src="starter.wasm" data-bw-props="" data-bw-feat="net"></div>
+  <script type="module" src="blood-tap.min.js"></script>
+  <script type="module" src="blood-boot.min.js"></script>
 </body>
 </html>

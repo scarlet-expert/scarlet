@@ -1,259 +1,336 @@
-/// State and types for the Scarlet island.
-/// Pure data only: the island keeps everything in memory and resets on reload.
+/// State and types for the Scarlet island (blood-web v4).
+/// Pure data. State derives web.Wire (+ Default) for the v4 dispatch bounds
+/// (S: Wire + Storable); wire mirrors keep JSON field names identical to the
+/// server API and the pure engine so /projects, /state, /wizard, /chat and
+/// /fixture/golden stay compatible. The engine (server/expert.blood) stays
+/// pure and shared; conversions happen at the engine boundary in reduce.blood.
+///
+/// Migration slices: 1 = shell + Projects, 2 = Rules, 3 = Wizard/Assistant/
+/// Settings (this file carries all three; reduce/draw implement them in order).
 namespace starter
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, Default, web.Wire)
 pub enum Screen {
-    Projects,
-    Rules,
-    Wizard,
-    Assistant,
-    Settings,
+    @std.Default(default)
+    Projects
+    Rules
+    Wizard
+    Assistant
+    Settings
 }
 
-@derive(Eq, Show, std.Json)
+/// Mirror of the server's Project (server/main.blood) — same JSON field names.
+/// due is Option<str> to match the API (null when unset).
+@derive(Eq, Show, Default, web.Wire, std.Json)
 pub struct Project {
-    pub id: u64
-    pub name: str
-    pub status: str
-    pub due: str
+    pub id: u64 = 0u64
+    pub name: str = ""
+    pub status: str = "active"
+    pub due: Option<str> = .None
 }
 
-/// Tags for async effects (fetch responses etc.), mapped via EffectTable.
-@derive(Copy, Eq, Show)
-pub enum EffectTag {
-    AiGenerate,
-    Chat,
-    Wizard,
-    StateLoad,
-    StateSave,
-    StateStorage,
-    FixtureLoad,
-    ProjectsLoad,
+/// POST/PUT body for /projects (mirrors the server's Project.Draft).
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct ProjectDraft {
+    pub name: str = ""
+    pub status: str = "active"
+    pub due: Option<str> = .None
 }
 
-/// A question-answer pair in the wizard history.
-@derive(Eq, Show, std.Json)
+// ── Engine mirrors (slice 2) ────────────────────────────────────────────────
+/// Mirror of app.expert.Literal — same JSON field names.
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct Lite {
+    pub atom: str = ""
+    pub negated: bool = false
+}
+
+/// Mirror of app.expert.Rule — same JSON field names.
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct Rule {
+    pub name: str = ""
+    pub conditions: Vec<Lite> = []
+    pub conclusion: str = ""
+}
+
+/// Mirror of app.expert.Knowledge (the /fixture/golden response shape).
+@derive(Eq, Show, Default, std.Json)
+pub struct KnowledgeWire {
+    pub facts: Vec<str> = []
+    pub rules: Vec<Rule> = []
+}
+
+/// Mirror of app.expert.ProofStep (proof path display only; not persisted).
+@derive(Eq, Show, Default, web.Wire)
+pub struct ProofStep {
+    pub goal: str = ""
+    pub depth: u64 = 0u64
+    pub result: str = ""
+    pub rule_name: str = ""
+    pub detail: str = ""
+}
+
+/// Mirror of app.expert.ChainStep (wizard trace; persisted via snapshots).
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct ChainStep {
+    pub kind: str = ""
+    pub rule_name: str = ""
+    pub detail: str = ""
+}
+
+/// Mirror of app.expert.ValidationWarning.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Warning {
+    pub kind: str = ""
+    pub rule_name: str = ""
+    pub detail: str = ""
+}
+
+// ── Wizard / chat mirrors (slice 3) ─────────────────────────────────────────
+/// Mirror of the server's WizardQA (persisted in /state snapshots).
+@derive(Eq, Show, Default, web.Wire, std.Json)
 pub struct WizardQA {
-    pub question: str
-    pub answer: str
-    pub slot_name: str
+    pub question: str = ""
+    pub answer: str = ""
+    pub slot_name: str = ""
 }
 
-/// A question in the wizard.
-@derive(Eq, Show, std.Json)
+/// Mirror of the server's WizardQuestion (stored in State).
+@derive(Eq, Show, Default, web.Wire, std.Json)
 pub struct WizardQuestion {
-    pub text: str
-    pub slot_name: str
-    pub question_type: str
-    pub options: Vec<str>
+    pub text: str = ""
+    pub slot_name: str = ""
+    pub question_type: str = "text"
+    pub options: Vec<str> = []
 }
 
-/// Progress through the wizard.
-@derive(Copy, Eq, Show, std.Json)
+/// Mirror of the server's WizardProgress (stored in State).
+@derive(Copy, Eq, Show, Default, web.Wire, std.Json)
 pub struct WizardProgress {
-    pub current: u64
-    pub total: u64
+    pub current: u64 = 0u64
+    pub total: u64 = 0u64
 }
 
-/// Snapshot for state persistence and undo/redo.
-@derive(Eq, Show, std.Json)
-pub struct StateSnapshot {
-    pub facts: Vec<str>
-    pub rules: Vec<app.expert.Rule>
-    pub wizard_intent: str
-    pub wizard_filled_slots: Vec<str>
-    pub wizard_history: Vec<WizardQA>
-    pub wizard_done: bool
+/// POST /wizard body (mirrors the server's WizardRequest).
+@derive(std.Json)
+pub struct WizardRequestWire {
+    pub intent: str,
+    pub filled_slots: Vec<str>,
+    pub slot_values: std.json.Value,
+    pub facts: Vec<str>,
+    pub rules: Vec<Rule>,
+    pub history: Vec<WizardQA>,
+    pub answer: Option<str>,
+    pub total_slots: Option<u64>,
 }
 
-/// A message in the conversation.
-@derive(Eq, Show)
+/// /wizard response (decode target only).
+@derive(std.Json)
+pub struct WizardResponseWire {
+    pub question: Option<WizardQuestion>,
+    pub progress: WizardProgress,
+    pub done: bool,
+    pub result: Option<std.json.Value>,
+    pub trace: Vec<ChainStep>,
+    pub facts: Vec<str>,
+    pub filled_slots: Vec<str>,
+    pub history: Vec<WizardQA>,
+    pub error: Option<str>,
+}
+
+/// Mirror of the server's ChatMessage.
+@derive(Eq, Show, Default, web.Wire, std.Json)
 pub struct ChatMessage {
-    pub role: str,  // "user" or "assistant"
-    pub content: str,
+    pub role: str = ""
+    pub content: str = ""
+}
+
+/// POST /chat body (mirrors the server's ChatRequest).
+@derive(std.Json)
+pub struct ChatRequestWire {
+    pub messages: Vec<ChatMessage>,
+    pub facts: Vec<str>,
+    pub rules: Vec<Rule>,
+}
+
+/// /chat response (decode target only).
+@derive(std.Json)
+pub struct ChatResponseWire {
+    pub message: str,
+    pub action: Option<std.json.Value>,
+    pub error: Option<str>,
+}
+
+// ── Persistence ─────────────────────────────────────────────────────────────
+/// Mirror of the /state snapshot body (server/main.blood StateSnapshot).
+/// Wire + Default so it can live in State (undo/redo stacks).
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct StateSnapshot {
+    pub facts: Vec<str> = []
+    pub rules: Vec<Rule> = []
+    pub wizard_intent: str = ""
+    pub wizard_filled_slots: Vec<str> = []
+    pub wizard_history: Vec<WizardQA> = []
+    pub wizard_done: bool = false
+}
+
+/// Build the /state snapshot from current state (shared by reduce and draw).
+pub fn build_snapshot(s: State) -> StateSnapshot {
+    StateSnapshot {
+        facts: s.facts.clone(),
+        rules: s.rules.clone(),
+        wizard_intent: s.wizard_intent.clone(),
+        wizard_filled_slots: s.wizard_filled_slots.clone(),
+        wizard_history: s.wizard_history.clone(),
+        wizard_done: s.wizard_done,
+    }
 }
 
 /// A condition being drafted in the rule builder.
-@derive(Eq, Show)
+@derive(Eq, Show, Default, web.Wire)
 pub struct ConditionDraft {
-    pub atom: str
-    pub negated: bool
+    pub atom: str = ""
+    pub negated: bool = false
 }
 
-/// One message per user intent. Text inputs arrive via `web.Event.value`,
-/// so payload-carrying messages are only needed for ids and screens.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show, Default, web.Wire)
+pub struct State {
+    pub screen: Screen = .Projects
+    // Projects (slice 1)
+    pub projects: Vec<Project> = []
+    pub next_id: u64 = 1u64
+    pub draft_name: str = ""
+    pub draft_status: str = "active"
+    pub draft_due: str = ""
+    pub editing: u64 = 0u64
+    pub confirm_project_delete: u64 = 0u64
+    pub pending_delete: u64 = 0u64
+    pub list_req: Option<web.RequestId> = .None
+    pub save_req: Option<web.RequestId> = .None
+    pub delete_req: Option<web.RequestId> = .None
+    pub projects_status: str = ""
+    // Rules (slice 2)
+    pub facts: Vec<str> = []
+    pub rules: Vec<Rule> = []
+    pub derived: Vec<str> = []
+    pub rule_name: str = ""
+    pub conditions: Vec<ConditionDraft> = []
+    pub conclusion: str = ""
+    pub editing_rule: Option<u64> = .None
+    pub fact_input: str = ""
+    pub goal: str = ""
+    pub proof: str = ""
+    pub proof_trace: Vec<ProofStep> = []
+    pub validation_warnings: Vec<Warning> = []
+    pub validation_expanded: bool = false
+    pub rule_search: str = ""
+    pub sandbox_input: str = ""
+    pub sandbox_results: Vec<str> = []
+    pub sandbox_expanded: bool = false
+    pub fixture_req: Option<web.RequestId> = .None
+    pub state_req: Option<web.RequestId> = .None
+    pub state_save_req: Option<web.RequestId> = .None
+    // Wizard (slice 3)
+    pub wizard_intent: str = ""
+    pub wizard_total_slots: u64 = 3u64
+    pub wizard_question: Option<WizardQuestion> = .None
+    pub wizard_progress: WizardProgress = WizardProgress { current: 0u64, total: 0u64 }
+    pub wizard_input: str = ""
+    pub wizard_pending: bool = false
+    pub wizard_error: str = ""
+    pub wizard_done: bool = false
+    pub wizard_filled_slots: Vec<str> = []
+    pub wizard_history: Vec<WizardQA> = []
+    pub wizard_trace: Vec<ChainStep> = []
+    pub wizard_req: Option<web.RequestId> = .None
+    // Assistant (slice 3)
+    pub chat_messages: Vec<ChatMessage> = []
+    pub chat_input: str = ""
+    pub chat_pending: bool = false
+    pub chat_req: Option<web.RequestId> = .None
+    // Settings (slice 3)
+    pub undo_stack: Vec<StateSnapshot> = []
+    pub redo_stack: Vec<StateSnapshot> = []
+    pub import_text: str = ""
+    pub batch_import_text: str = ""
+    pub batch_pending: bool = false
+    pub batch_req: Option<web.RequestId> = .None
+    // Shared
+    pub toast: str = ""
+    pub toast_kind: str = "info"
+    pub toast_seq: u64 = 0u64
+}
+
+/// Messages carry payloads in v4 (no Copy bound); input values arrive via
+/// view closures (v.field { move val => .DraftName(move val) }) and async
+/// replies arrive as messages routed by listen().
+@derive(Eq, Show)
 pub enum Msg {
     Go(Screen)
-    DraftName
-    DraftStatus
-    DraftDue
+    // Projects (slice 1)
+    DraftName(str)
+    DraftStatus(str)
+    DraftDue(str)
     Save
     Edit(u64)
     Delete(u64)
     CancelProjectDelete
     CancelEdit
-    FactInput
+    ProjectsLoaded(Result<web.Response, web.NetError>)
+    ProjectSaved(Result<web.Response, web.NetError>)
+    ProjectDeleted(Result<web.Response, web.NetError>)
+    // Rules (slice 2)
+    LoadExample
+    LoadDemo
+    FixtureLoaded(Result<web.Response, web.NetError>)
+    StateLoaded(Result<web.Response, web.NetError>)
+    StateSaved(Result<web.Response, web.NetError>)
+    FactInput(str)
     AssertFact
-    RuleName
-    CondInput(u64)
+    RuleName(str)
+    CondInput(u64, str)
     ToggleCondNot(u64)
     AddCondition
     RemoveCondition(u64)
-    Conclusion
+    Conclusion(str)
     AddRule
     EditRule(u64)
     DeleteRule(u64)
     CancelRuleEdit
     RunForward
-    GoalInput
+    GoalInput(str)
     ProveGoal
-    LoadExample
-    AiInput
-    AiGenerate
-    AiResponseReceived
-    ChatInput
-    ChatSend
-    ChatResponseReceived
+    RuleSearch(str)
+    ToggleValidation
+    ToggleSandbox
+    SandboxInput(str)
+    SandboxRun
+    // Wizard (slice 3)
+    WizardIntentInput(str)
+    WizardTotalSlots(str)
     WizardStart
-    WizardIntentInput
-    WizardTotalSlots
-    WizardInput
+    WizardInput(str)
     WizardSubmit
-    WizardResponseReceived
-    StateLoadResponse
-    StateStorageLoaded
-    ProjectsLoaded
-    ExportState
+    WizardBack
+    WizardLoaded(Result<web.Response, web.NetError>)
+    // Assistant (slice 3)
+    ChatInput(str)
+    ChatSend
+    ChatLoaded(Result<web.Response, web.NetError>)
+    // Settings (slice 3)
+    ImportText(str)
     ImportState
-    ImportText
     Undo
     Redo
-    ToggleValidation
-    RuleSearch
-    SandboxInput
-    SandboxRun
-    ToggleSandbox
-    WizardBack
-    DismissToast
-    BatchImportText
+    BatchImportText(str)
     BatchImportRun
-    LoadGoldenFixture
-    FixtureLoaded
+    BatchLoaded(Result<web.Response, web.NetError>)
+    // Shared
+    DismissToast(u64)
+    Noop
 }
 
-pub struct State {
-    pub screen: Screen
-    pub projects: Vec<Project>
-    pub next_id: u64
-    pub draft_name: str
-    pub draft_status: str
-    pub draft_due: str
-    /// Project id being edited, or 0 when the form creates a new project.
-    pub editing: u64
-    /// Project id armed for delete confirmation, 0 = none.
-    pub confirm_project_delete: u64
-    pub facts: Vec<str>
-    pub rules: Vec<app.expert.Rule>
-    /// Facts after the last forward-chaining run (includes asserted facts).
-    pub derived: Vec<str>
-    pub rule_name: str
-    pub conditions: Vec<ConditionDraft>
-    pub conclusion: str
-    /// Index of rule being edited, or None when creating a new rule.
-    pub editing_rule: Option<u64>
-    pub fact_input: str
-    pub goal: str
-    /// "Proved" / "Not proved" after the last proof attempt, else "".
-    pub proof: str
-    /// Proof trace from the last backward chaining run.
-    pub proof_trace: Vec<app.expert.ProofStep>
-    /// Natural language input for AI rule generation.
-    pub ai_input: str
-    /// True while waiting for the /rules/generate response.
-    pub ai_generating: bool
-    /// Error message from AI generation, else "".
-    pub ai_error: str
-    /// Raw response body from the last /rules/generate fetch.
-    pub ai_response_body: str
-    /// Effect table mapping req_ids to tags for async responses.
-    pub effects: web.EffectTable<EffectTag>
-    /// Conversation history for the chat interface.
-    pub chat_messages: Vec<ChatMessage>
-    /// Current chat input text.
-    pub chat_input: str
-    /// True while waiting for a chat response.
-    pub chat_pending: bool
-    /// Raw response body from the last chat fetch.
-    pub chat_response_body: str
-    /// Current wizard question, if any.
-    pub wizard_question: Option<WizardQuestion>
-    /// Wizard progress (current/total).
-    pub wizard_progress: WizardProgress
-    /// True when the wizard is complete.
-    pub wizard_done: bool
-    /// User's answer to the current wizard question.
-    pub wizard_input: str
-    /// True while waiting for a wizard response.
-    pub wizard_pending: bool
-    /// Raw response body from the last wizard fetch.
-    pub wizard_response_body: str
-    /// Inline error message on the wizard screen, else "".
-    pub wizard_error: str
-    /// Filled slot names in the wizard.
-    pub wizard_filled_slots: Vec<str>
-    /// Current wizard intent.
-    pub wizard_intent: str
-    /// Total slots for the wizard (progress denominator).
-    pub wizard_total_slots: u64
-    /// Chaining trace from the last wizard turn.
-    pub wizard_trace: Vec<app.expert.ChainStep>
-/// Q&A history in the wizard.
-    pub wizard_history: Vec<WizardQA>
-    /// Raw response body from state load fetch.
-    pub state_load_body: str
-    /// Raw payload from the localStorage state cache read.
-    pub state_storage_body: str
-    /// Raw payload from the localStorage projects read.
-    pub projects_store_body: str
-    /// True once initial state has been loaded.
-    pub state_loaded: bool
-    /// True once projects have been loaded from the local cache.
-    pub projects_loaded: bool
-    /// Undo history stack (snapshots of rules+facts).
-    pub undo_stack: Vec<StateSnapshot>
-    /// Redo history stack.
-    pub redo_stack: Vec<StateSnapshot>
-    /// Import textarea content.
-    pub import_text: str
-    /// Batch import textarea content (multiple rules in plain English).
-    pub batch_import_text: str
-    /// Whether batch import is in progress.
-    pub batch_import_pending: bool
-    /// True while a batch-import chat request is in flight (for feedback routing).
-    pub batch_import_active: bool
-    /// Rule validation warnings (computed after rule changes).
-    pub validation_warnings: Vec<app.expert.ValidationWarning>
-    /// Whether the validation panel is expanded.
-    pub validation_expanded: bool
-    /// Search filter for rules list.
-    pub rule_search: str
-    /// Sandbox facts input (hypothetical, doesn't affect real state).
-    pub sandbox_input: str
-    /// Sandbox results (derived facts from hypothetical input).
-    pub sandbox_results: Vec<str>
-    /// Whether the sandbox panel is expanded.
-    pub sandbox_expanded: bool
-    /// Toast notification message (empty = no toast).
-    pub toast: str
-    /// Toast kind: "success", "error", "info".
-    pub toast_kind: str
-    /// Raw response body from fixture load fetch.
-    pub fixture_body: str
-}
-
-pub fn State.empty() -> State {
+pub fn init(move _p: ()) -> State {
     State {
         screen: .Projects,
         projects: [],
@@ -263,6 +340,11 @@ pub fn State.empty() -> State {
         draft_due: "",
         editing: 0u64,
         confirm_project_delete: 0u64,
+        pending_delete: 0u64,
+        list_req: .None,
+        save_req: .None,
+        delete_req: .None,
+        projects_status: "",
         facts: [],
         rules: [],
         derived: [],
@@ -274,65 +356,39 @@ pub fn State.empty() -> State {
         goal: "",
         proof: "",
         proof_trace: [],
-        ai_input: "",
-        ai_generating: false,
-        ai_error: "",
-        ai_response_body: "",
-        effects: web.EffectTable.new(),
-        chat_messages: [],
-        chat_input: "",
-        chat_pending: false,
-        chat_response_body: "",
-        wizard_question: .None,
-        wizard_progress: WizardProgress { current: 0u64, total: 0u64 },
-        wizard_done: false,
-        wizard_input: "",
-        wizard_pending: false,
-        wizard_response_body: "",
-        wizard_error: "",
-        wizard_filled_slots: [],
-        wizard_intent: "",
-        wizard_total_slots: 3u64,
-        wizard_trace: [],
-        wizard_history: [],
-        state_load_body: "",
-        state_storage_body: "",
-        projects_store_body: "",
-        state_loaded: false,
-        projects_loaded: false,
-        undo_stack: [],
-        redo_stack: [],
-        import_text: "",
-        batch_import_text: "",
-        batch_import_pending: false,
-        batch_import_active: false,
         validation_warnings: [],
         validation_expanded: false,
         rule_search: "",
         sandbox_input: "",
         sandbox_results: [],
         sandbox_expanded: false,
+        fixture_req: .None,
+        state_req: .None,
+        state_save_req: .None,
+        wizard_intent: "",
+        wizard_total_slots: 3u64,
+        wizard_question: .None,
+        wizard_progress: WizardProgress { current: 0u64, total: 0u64 },
+        wizard_input: "",
+        wizard_pending: false,
+        wizard_error: "",
+        wizard_done: false,
+        wizard_filled_slots: [],
+        wizard_history: [],
+        wizard_trace: [],
+        wizard_req: .None,
+        chat_messages: [],
+        chat_input: "",
+        chat_pending: false,
+        chat_req: .None,
+        undo_stack: [],
+        redo_stack: [],
+        import_text: "",
+        batch_import_text: "",
+        batch_pending: false,
+        batch_req: .None,
         toast: "",
         toast_kind: "info",
-        fixture_body: "",
+        toast_seq: 0u64,
     }
-}
-
-pub fn reset_draft(mut s: State) {
-    s.draft_name = ""
-    s.draft_status = "active"
-    s.draft_due = ""
-    s.editing = 0u64
-}
-
-/// Plain-language rendering of a rule, for the non-technical rules list.
-pub fn rule_text(r: app.expert.Rule) -> str {
-    let conds = Vec.with_capacity<str>(r.conditions.len())
-    for c in r.conditions {
-        let atom = c.atom.clone()
-        let text = if c.negated { "not ${atom}" } else { atom }
-        conds.push(text)
-    }
-    let cond_text = std.text.join(conds, " and ")
-    "if ${cond_text} then ${r.conclusion.clone()}"
 }

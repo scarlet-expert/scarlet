@@ -1,107 +1,12 @@
-/// DOM component kit for blood-web islands.
-/// The pkg/ui `ui.kit` idea ported to `web.View<Msg>`: small pure helpers that
-/// emit semantic, styleable DOM. Styles live in the host stylesheet (app.css).
-///
-/// Elements are written with `open`/`close` rather than trailing closures so
-/// generic `Msg` values can move into event bindings without capturing.
+/// Small shared view helpers (blood-web v4). Element construction lives in
+/// draw.blood directly (v4 named-arg API); rule/text helpers live there too
+/// (same namespace as the model types). This namespace keeps str-only helpers.
 namespace starter.kit
 
-@derive(Copy, Eq, Show)
-pub enum ButtonKind {
-    Primary,
-    Secondary,
-    Danger,
-    Ghost,
-}
-
-priv fn button_class(kind: ButtonKind, small: bool) -> str {
-    let base = match kind {
-        .Primary => "btn primary",
-        .Secondary => "btn secondary",
-        .Danger => "btn secondary danger",
-        .Ghost => "btn ghost",
-    }
-    if small { "${base} small" } else { base }
-}
-
-priv fn button_impl<Msg>(mut v: web.View<Msg>, move msg: Msg, label: str, kind: ButtonKind, small: bool) {
-    let _ = v.open("button")
-    v.class(button_class(kind, small))
-    v.type_attr("button")
-    v.on_click(msg)
-    v.text(label)
-    v.close()
-}
-
-/// Push a button; `msg` fires on click.
-pub fn button<Msg>(mut v: web.View<Msg>, move msg: Msg, label: str, kind: ButtonKind) {
-    button_impl(mut v, msg, label, kind, false)
-}
-
-/// Compact button for row actions.
-pub fn small_button<Msg>(mut v: web.View<Msg>, move msg: Msg, label: str, kind: ButtonKind) {
-    button_impl(mut v, msg, label, kind, true)
-}
-
-/// Labeled text input; `msg` fires on every keystroke (read `ev.value` in `on`).
-pub fn text_field<Msg>(mut v: web.View<Msg>, label: str, placeholder: str, value: str, move msg: Msg) {
-    let _ = v.open("label")
-    v.class("field")
-    let _ = v.open("span")
-    v.class("field-label")
-    v.text(label)
-    v.close()
-    let _ = v.open("input")
-    v.placeholder(placeholder)
-    v.prop_str("value", value)
-    v.on_input(msg)
-    v.close()
-    v.close()
-}
-
-/// Checkbox with a text label; `msg` fires on change.
-pub fn checkbox<Msg>(mut v: web.View<Msg>, label: str, checked: bool, move msg: Msg) {
-    let _ = v.open("label")
-    v.class("checkbox")
-    let _ = v.open("input")
-    v.type_attr("checkbox")
-    v.prop_bool("checked", checked)
-    v.on_change(msg)
-    v.close()
-    v.text(label)
-    v.close()
-}
-
-/// Card container with a body closure.
-pub fn card<Msg>(mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
-    let _ = v.open("div")
-    v.class("card")
-    body(mut v)
-    v.close()
-}
-
-/// Sidebar navigation button with active state.
-pub fn nav_button<Msg>(mut v: web.View<Msg>, active: bool, move msg: Msg, label: str) {
-    let _ = v.open("button")
-    v.class(if active { "nav active" } else { "nav" })
-    v.type_attr("button")
-    v.on_click(msg)
-    v.text(label)
-    v.close()
-}
-
-/// Small status pill; `tone` adds a modifier class such as "status-active".
-pub fn badge<Msg>(mut v: web.View<Msg>, text: str, tone: str) {
-    let _ = v.open("span")
-    v.class(if tone.is_empty() { "badge" } else { "badge ${tone}" })
-    v.text(text)
-    v.close()
-}
-
-/// Small-caps section heading.
-pub fn section_title<Msg>(mut v: web.View<Msg>, text: str) {
-    let _ = v.open("h2")
-    v.class("section-title")
-    v.text(text)
-    v.close()
+/// Status pill tone class for a project status (CSS: .badge.status-*).
+pub fn status_tone(status: str) -> str {
+    if status == "active" { "status-active" }
+    else if status == "paused" { "status-paused" }
+    else if status == "done" { "status-done" }
+    else { "" }
 }

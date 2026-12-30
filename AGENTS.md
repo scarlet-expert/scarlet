@@ -2,7 +2,8 @@
 
 Scarlet: a propositional expert system with forward and backward chaining,
 a plain-language rule builder, a guided interview wizard, an LLM assistant,
-and a themed blood-web web app. State persists to SQLite + localStorage.
+and a themed blood-web v4 web app. State persists to SQLite via the server
+API (`/state`, `/projects`); the v4 runtime has no storage commands.
 
 ## Folder layout
 
@@ -23,9 +24,11 @@ independent of folder names and intentionally unchanged.
   stdlib signatures, pitfalls, CLI reference. Offline: `blood guide`,
   `blood guide std`, `blood guide list`.
 - **blood-web**: the blood-web skill, installed as a user-level Vibe skill —
-  island anatomy (`State`/`Msg`/`on`/`draw` + `bw_*` exports), `web.View` API
-  cheatsheet, wasm build + `mountWasm` hosting, browserless tests. Upstream:
-  `github.com/anomalyco/blood-web` (`dev` branch).
+  v4 island anatomy (`App`/`State`/`Msg`/`on`/`listen`/`draw` + `bw_call`
+  export), `web.View` API cheatsheet, wasm build + `data-bw-*` host-page
+  hosting, `TestApp` browserless tests. Upstream: `github.com/anomalyco/blood-web`
+  (`dev` branch; `examples/crud/` is the reference app). The dep is rev-pinned
+  in `web/package.blood`.
 
 ## Always search Blood docs and skills before solving a problem
 
@@ -36,7 +39,8 @@ Before implementing any feature or fix, proactively check:
    `packages`, `concurrency`, `testing`, `ui`, `perf`, `ffi`, `style`,
    `naming`, `traps`, `upgrading`)
 2. **`blood map '<pattern>' --docs`** — available APIs and their signatures
-   (e.g. `blood map 'http.Client' --docs`, `blood map 'std.json' --docs`)
+   (e.g. `blood map 'http.Client' --docs`, `blood map 'std.json' --docs`);
+   `blood show --docs SYM` for a single definition
 3. **`blood pkg search <keyword>`** — relevant first-party packages
    (e.g. `blood pkg search llm`, `blood pkg search grammar`)
 4. **The blood skill** — when available, for syntax/pitfalls/CLI reference
@@ -56,7 +60,7 @@ When implementing features, always evaluate the best UX approach considering:
 2. **User experience** — prefer immediate feedback (client-side computation)
    over async round-trips when the async path is complex or unreliable.
 3. **Complexity vs. benefit** — if the "correct" approach requires significant
-   infrastructure (e.g. `bw_notify` + `EffectTable` for fetch responses),
+   infrastructure (e.g. fetch reply routing via `listen`/`Subs` subscriptions),
    consider a simpler alternative that works today.
 4. **Progressive enhancement** — start with what works, document what's needed
    to upgrade, and let the user decide when to invest in the complex path.
@@ -150,8 +154,10 @@ test "generate rule calls Mistral API" {
 - The rule engine (`server/expert.blood`) is pure (no effects) and shared:
   `web/build.sh` and `native/build.sh` stage a fresh copy at build time;
   the single source of truth stays in `server/`.
-- State persists to SQLite (`GET/PUT /state`) with localStorage as a write-through
-  cache. The island loads state on mount via `mount_with(init_load, ...)`.
+- State persists to SQLite via the server API (`GET/PUT /state`, `/projects`
+  CRUD). The blood-web v4 runtime has no storage/clipboard commands; the
+  island loads state on mount via `on_mount` fetches and saves after
+  mutations. Export uses the declarative `Tap.Copy`.
 - The golden fixture (`app.expert.golden_fixture()`) is the acceptance test
   reference: umbrella domain, 3 rules, covers forward chaining, backward
   chaining, and retraction. Load via button or `GET /fixture/golden`.
@@ -166,3 +172,22 @@ test "generate rule calls Mistral API" {
   (screenshots go to `/tmp/blood-ui-test`).
 - Native builds and tests need a clean `PATH` (wasi-sdk first breaks native
   linking); `web/build.sh` sets the wasm toolchain itself.
+- **Blood 0.0.28 language notes** (from the toolchain's `share/skill/SKILL.md`,
+  which matches upstream `origin/dev`):
+  - Views do not keep buffers alive: own `view T` via `.to_owned()` (`.clone()`
+    keeps the view), slices via `.to_vec()`. Hoist interpolated strings into
+    named locals before passing them as `view str` attr/option fields.
+  - Fallible std ops raise: `Vec.pop/remove/get` (`std.NotFound`),
+    `std.json.decode` (`fails { std.json.Bad }`). Handle with `?? fallback` or
+    `try { expr? } catch { E { .. } => … }`; prefer `reply.json<T>()` for fetch
+    replies (returns a matchable `Result`).
+  - `mut`/`move` params require `mut`/`move` at the call site too
+    (`convention_mismatch`); read-borrow is the default. `let mut` was removed —
+    locals are mutable until borrowed.
+  - Quotes inside `${…}` interpolations are written unescaped (0.0.28 lexer).
+  - Stored closures (`fn(..)`) can't capture; one statement per line; no
+    trailing `;`. Leading-dot variants need an expected type.
+  - Finish gate: `blood check` + `blood lint` (+ `blood build` for binaries);
+    `blood test` exits 2 on 0 matches. `blood show --docs SYM` for one
+    definition, `blood map --sig 'std.*'` for signatures, `blood guide list`
+    for topics.

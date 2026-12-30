@@ -41,7 +41,10 @@ body {
 
 ::selection { background: var(--accent-ring); }
 
-#app { height: 100%; }
+/* v1 mounted into #app; v4 boots into the [data-bw-island] host div. Both must
+   fill the viewport so .shell (height: 100%) and the sidebar stretch to the
+   bottom of the screen instead of collapsing to content height. */
+#app, [data-bw-island] { height: 100%; }
 
 .shell {
   display: flex;
@@ -182,6 +185,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  margin: 6px 0;
 }
 
 .field-label {
@@ -435,6 +439,20 @@ body {
 }
 
 /* ── Mobile responsive ───────────────────────────────────────────────────── */
+
+/* Rule builder negate toggle (v4 port) */
+.btn.toggle-on { border-color: var(--accent); color: var(--accent); background: var(--accent-ring); }
+
+/* Validation warning rows (v4 port; v1 used inline styles) */
+.warning-row { color: var(--warning); font-size: 0.88em; }
+
+/* Graph legend swatches (v4 port) */
+.legend-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin: 0 4px; vertical-align: middle; }
+.legend-dot.derivable { background: var(--graph-derivable); }
+.legend-dot.unknown { background: var(--graph-unknown); }
+
+/* Wizard question heading (v4 port) */
+.question { margin: 14px 0 10px; font-size: 18px; font-weight: 600; }
 
 @media (max-width: 768px) {
   .shell .body { flex-direction: column; }

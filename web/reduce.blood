@@ -1,111 +1,149 @@
-/// Reducer: `on` applies one user intent to the state and reports whether the
-/// view may have changed. Standalone island: every mutation is local,
-/// there are no server calls.
+/// Reducer (blood-web v4): on(s, msg, cmds) — no Event param, no bool return.
+/// Async replies arrive as ordinary messages via listen() subscriptions.
+/// Persistence goes through the server API (v4 has no storage commands):
+/// projects via /projects, ruleset+wizard state via GET/PUT /state, assistant
+/// and wizard turns via /chat and /wizard.
+/// Migration slices 1 (Projects), 2 (Rules), 3 (Wizard/Assistant/Settings).
 namespace starter
 
-/// Request struct for /rules/generate.
-@derive(std.Json)
-struct RuleGenRequest {
-    text: str,
+fn show_toast(mut s: State, move msg: str, move kind: str) {
+    s.toast_seq += 1u64
+    s.toast = move msg
+    s.toast_kind = move kind
 }
 
-/// Response from the /rules/generate endpoint.
-@derive(std.Json)
-struct RuleGenResponse {
-    rule: Option<app.expert.Rule>,
-    error: Option<str>,
+fn push_chat(mut s: State, move role: str, move content: str) {
+    s.chat_messages.push(ChatMessage { role: move role, content: move content })
 }
 
-/// Chat message for /chat endpoint.
-@derive(std.Json)
-struct ChatRequestMessage {
-    role: str,
-    content: str,
+fn reset_draft(mut s: State) {
+    s.draft_name = ""
+    s.draft_status = "active"
+    s.draft_due = ""
+    s.editing = 0u64
 }
 
-/// Request for /chat endpoint.
-@derive(std.Json)
-struct ChatRequest {
-    messages: Vec<ChatRequestMessage>,
-    facts: Vec<str>,
-    rules: Vec<app.expert.Rule>,
+fn reset_rule_form(mut s: State) {
+    s.rule_name = ""
+    s.conditions = [ConditionDraft { atom: "", negated: false }]
+    s.conclusion = ""
+    s.editing_rule = .None
 }
 
-/// localStorage store for projects (island-owned id space).
-@derive(std.Json)
-struct ProjectsStore {
-    next_id: u64,
-    projects: Vec<Project>,
+fn draft_wire(s: State) -> ProjectDraft {
+    ProjectDraft {
+        name: s.draft_name.clone(),
+        status: s.draft_status.clone(),
+        due: if s.draft_due.trim().is_empty() { .None } else { .Some(s.draft_due.clone()) },
+    }
 }
 
-/// Response from /chat endpoint.
-@derive(std.Json)
-struct ChatResponse {
-    message: str,
-    action: Option<std.json.Value>,
-    error: Option<str>,
+/// Decode a /state snapshot body; .None on malformed JSON (decode raises).
+fn decode_snapshot(text: str) -> Option<StateSnapshot> {
+    let snap = try { std.json.decode<StateSnapshot>(text)? } catch {
+        std.json.Bad { .. } => { return .None }
+    }
+    .Some(move snap)
 }
 
-/// Request for /wizard endpoint.
-@derive(std.Json)
-struct WizardRequest {
-    intent: str,
-    filled_slots: Vec<str>,
-    slot_values: std.json.Value,
-    facts: Vec<str>,
-    rules: Vec<app.expert.Rule>,
-    history: Vec<WizardQA>,
-    answer: Option<str>,
-    total_slots: Option<u64>,
-}
-
-/// Response from /wizard endpoint.
-@derive(std.Json)
-struct WizardResponse {
-    question: Option<WizardQuestion>,
-    progress: WizardProgress,
-    done: bool,
-    result: Option<std.json.Value>,
-    trace: Vec<app.expert.ChainStep>,
-    facts: Vec<str>,
-    filled_slots: Vec<str>,
-    history: Vec<WizardQA>,
-    error: Option<str>,
-}
-
-/// Push current state to undo stack before a mutation.
 fn push_undo(mut s: State) {
     s.undo_stack.push(build_snapshot(s))
     s.redo_stack = []
-    // Cap undo stack at 50 entries (length checked, remove won't fail)
     while s.undo_stack.len() > 50u64 {
-        s.undo_stack.remove(0u64) ?? StateSnapshot {
-            facts: [], rules: [], wizard_intent: "",
-            wizard_filled_slots: [], wizard_history: [], wizard_done: false,
-        }
+        let _ = s.undo_stack.remove(0u64) ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
     }
 }
 
-/// Recompute rule validation warnings after rule/fact changes.
-fn refresh_validation(mut s: State) {
-    s.validation_warnings = app.expert.validate_rules(s.rules.clone(), s.facts.clone())
+fn apply_snapshot(mut s: State, move snap: StateSnapshot) {
+    s.facts = move snap.facts
+    s.rules = move snap.rules
+    s.wizard_intent = move snap.wizard_intent
+    s.wizard_filled_slots = move snap.wizard_filled_slots
+    s.wizard_history = move snap.wizard_history
+    s.wizard_done = snap.wizard_done
+    s.derived = []
+    s.proof = ""
+    s.proof_trace = []
+    refresh_validation(mut s)
 }
 
-/// Build a snapshot from current state.
-fn build_snapshot(s: State) -> StateSnapshot {
-    StateSnapshot {
+// ── Engine boundary conversions (the engine stays pure and shared) ──
+
+fn to_engine_lite(l: Lite) -> app.expert.Literal {
+    app.expert.Literal { atom: l.atom.clone(), negated: l.negated }
+}
+
+fn to_engine_rule(r: Rule) -> app.expert.Rule {
+    let conds: Vec<app.expert.Literal> = []
+    for i in 0..r.conditions.len() {
+        conds.push(to_engine_lite(r.conditions[i]))
+    }
+    app.expert.Rule { name: r.name.clone(), conditions: move conds, conclusion: r.conclusion.clone() }
+}
+
+fn to_engine_rules(rules: Vec<Rule>) -> Vec<app.expert.Rule> {
+    let out: Vec<app.expert.Rule> = []
+    for i in 0..rules.len() {
+        out.push(to_engine_rule(rules[i]))
+    }
+    move out
+}
+
+fn to_engine_kb(s: State) -> app.expert.Knowledge {
+    app.expert.Knowledge { facts: s.facts.clone(), rules: to_engine_rules(s.rules) }
+}
+
+fn from_engine_proof(p: app.expert.ProofStep) -> ProofStep {
+    ProofStep {
+        goal: p.goal.clone(),
+        depth: p.depth,
+        result: p.result.clone(),
+        rule_name: p.rule_name.clone(),
+        detail: p.detail.clone(),
+    }
+}
+
+fn from_engine_warning(w: app.expert.ValidationWarning) -> Warning {
+    Warning { kind: w.kind.clone(), rule_name: w.rule_name.clone(), detail: w.detail.clone() }
+}
+
+fn refresh_validation(mut s: State) {
+    let warnings = app.expert.validate_rules(to_engine_rules(s.rules), s.facts.clone())
+    let mirrored: Vec<Warning> = []
+    for i in 0..warnings.len() {
+        mirrored.push(from_engine_warning(warnings[i]))
+    }
+    s.validation_warnings = move mirrored
+}
+
+/// PUT the ruleset+wizard snapshot to /state (tracked so failures toast).
+fn queue_state_save(mut s: State, mut c: web.Cmds<Msg>) {
+    refresh_validation(mut s)
+    s.state_save_req = .Some(c.fetch(web.Request.put_json("/state", build_snapshot(s))))
+}
+
+// ── Request builders (slice 3) ──
+
+fn wizard_request(s: State, answer: Option<str>) -> WizardRequestWire {
+    WizardRequestWire {
+        intent: s.wizard_intent.clone(),
+        filled_slots: s.wizard_filled_slots.clone(),
+        slot_values: std.json.Value.Null,
         facts: s.facts.clone(),
         rules: s.rules.clone(),
-        wizard_intent: s.wizard_intent.clone(),
-        wizard_filled_slots: s.wizard_filled_slots.clone(),
-        wizard_history: s.wizard_history.clone(),
-        wizard_done: s.wizard_done,
+        history: s.wizard_history.clone(),
+        answer: answer.clone(),
+        total_slots: .Some(s.wizard_total_slots),
     }
 }
 
-/// Execute an action returned by the chat assistant.
-/// Returns a result message describing what was done (empty if nothing happened).
-fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<Msg>) -> str {
+fn chat_request(s: State) -> ChatRequestWire {
+    ChatRequestWire { messages: s.chat_messages.clone(), facts: s.facts.clone(), rules: s.rules.clone() }
+}
+
+/// Execute an action returned by the chat assistant. Returns a result message
+/// describing what was done (empty if nothing happened).
+fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg>) -> str {
     let action_type = match action.get_view("type") {
         .Some(v) => v.as_str() ?? "",
         .None => "",
@@ -124,13 +162,13 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
             if fact.len() > 0u64 && !s.facts.contains(fact.clone()) {
                 push_undo(mut s)
                 s.facts.push(fact.clone())
-                queue_state_save(mut s, mut cmds)
+                queue_state_save(mut s, mut c)
                 return "✓ Fact asserted: ${fact}"
             }
             return "Fact '${fact}' already exists."
-        }
+        },
         "run_forward" => {
-            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let kb = to_engine_kb(s)
             let result = app.expert.forward_chain(move kb)
             let new_count = result.facts.len() - s.facts.len()
             s.derived = result.facts
@@ -138,14 +176,14 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                 return "✓ Forward chaining derived ${new_count} new fact(s)."
             }
             return "Forward chaining complete — no new facts derived (fixpoint reached)."
-        }
+        },
         "prove_goal" => {
             let goal = match params.get_view("goal") {
                 .Some(v) => v.as_str() ?? "",
                 .None => "",
             }
             if goal.len() > 0u64 {
-                let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+                let kb = to_engine_kb(s)
                 let (result, trace) = app.expert.prove_goal_traced(kb, goal.clone())
                 let trace_len = trace.len()
                 let result_msg = if result {
@@ -154,12 +192,16 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                     "✗ Not proved: '${goal}' (${trace_len} steps attempted)."
                 }
                 s.proof = if result { "Proved" } else { "Not proved" }
-                s.proof_trace = trace
+                let steps: Vec<ProofStep> = []
+                for i in 0..trace.len() {
+                    steps.push(from_engine_proof(trace[i]))
+                }
+                s.proof_trace = move steps
                 s.goal = goal
                 return result_msg
             }
             return ""
-        }
+        },
         "create_rule" => {
             let name = match params.get_view("name") {
                 .Some(v) => v.as_str() ?? "",
@@ -170,7 +212,7 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                 .None => "",
             }
             if name.len() > 0u64 && conclusion.len() > 0u64 {
-                let conds = Vec.with_capacity<app.expert.Literal>(4)
+                let conds: Vec<Lite> = []
                 if params.get_view("conditions") is .Some(conditions) {
                     if conditions.is_array() {
                         let arr_len = conditions.len()
@@ -185,7 +227,7 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                                     .None => false,
                                 }
                                 if atom.len() > 0u64 {
-                                    conds.push(app.expert.Literal { atom: atom, negated: negated })
+                                    conds.push(Lite { atom: atom, negated: negated })
                                 }
                             }
                         }
@@ -194,28 +236,22 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                 if conds.len() > 0u64 {
                     push_undo(mut s)
                     let result_msg = "✓ Rule created: '${name}' → ${conclusion}"
-                    let toast_msg = "Rule created: ${name}"
-                    s.rules.push(app.expert.Rule {
-                        name: name,
-                        conditions: move conds,
-                        conclusion: conclusion,
-                    })
-                    queue_state_save(mut s, mut cmds)
-                    show_toast(mut s, toast_msg, "success")
+                    s.rules.push(Rule { name: name.clone(), conditions: move conds, conclusion: conclusion })
+                    queue_state_save(mut s, mut c)
+                    show_toast(mut s, "Rule created: ${name}", "success")
                     return result_msg
                 }
                 return "Rule '${name}' needs at least one condition."
             }
             return "Rule needs both a name and a conclusion."
-        }
+        },
         "create_ruleset" => {
-            // Parse an array of rules from params.rules
             if params.get_view("rules") is .Some(rules_val) {
                 if rules_val.is_array() {
                     push_undo(mut s)
                     let arr_len = rules_val.len()
                     let created = 0u64
-                    let names = Vec.with_capacity<str>(arr_len)
+                    let names: Vec<str> = []
                     for i in 0..arr_len {
                         if rules_val.at_view(i) is .Some(r) {
                             let name = match r.get_view("name") {
@@ -227,7 +263,7 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                                 .None => "",
                             }
                             if name.len() == 0u64 || conclusion.len() == 0u64 { continue }
-                            let conds = Vec.with_capacity<app.expert.Literal>(4)
+                            let conds: Vec<Lite> = []
                             if r.get_view("conditions") is .Some(conditions) {
                                 if conditions.is_array() {
                                     let clen = conditions.len()
@@ -242,7 +278,7 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                                                 .None => false,
                                             }
                                             if atom.len() > 0u64 {
-                                                conds.push(app.expert.Literal { atom: atom, negated: negated })
+                                                conds.push(Lite { atom: atom, negated: negated })
                                             }
                                         }
                                     }
@@ -250,735 +286,630 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
                             }
                             if conds.len() > 0u64 {
                                 names.push(name.clone())
-                                s.rules.push(app.expert.Rule {
-                                    name: name,
-                                    conditions: move conds,
-                                    conclusion: conclusion,
-                                })
+                                s.rules.push(Rule { name: name, conditions: move conds, conclusion: conclusion })
                                 created += 1u64
                             }
                         }
                     }
                     if created > 0u64 {
-                        queue_state_save(mut s, mut cmds)
+                        queue_state_save(mut s, mut c)
                         return "✓ Created ${created} rule(s): ${std.text.join(names, ", ")}"
                     }
                     return "No valid rules found in the ruleset."
                 }
             }
             return "Invalid ruleset format."
-        }
-        _ => return ""
+        },
+        _ => return "",
     }
 }
 
-/// Queue a state save to the server + localStorage cache (fire-and-forget).
-fn queue_state_save(mut s: State, mut cmds: web.Cmds<Msg>) {
-    refresh_validation(mut s)
-    let req_id = s.effects.once(EffectTag.StateSave)
-    let body = std.json.encode(build_snapshot(s))
-    cmds.storage_set("blood_state", body.clone())
-    cmds.fetch_req(req_id, "PUT", "/state", body)
+pub fn on_mount(mut s: State, _env: web.Env, mut c: web.Cmds<Msg>) {
+    s.projects_status = "loading"
+    s.list_req = .Some(c.fetch(web.Request.get("/projects")))
+    s.state_req = .Some(c.fetch(web.Request.get("/state")))
 }
 
-/// Persist projects to the localStorage cache (fire-and-forget).
-fn queue_projects_save(mut s: State, mut cmds: web.Cmds<Msg>) {
-    let store = ProjectsStore { next_id: s.next_id, projects: s.projects.clone() }
-    cmds.storage_set("blood_projects", std.json.encode(store))
-}
-
-/// Show a toast notification.
-fn show_toast(mut s: State, move msg: str, move kind: str) {
-    s.toast = msg
-    s.toast_kind = kind
-}
-
-/// Reset the rule builder form.
-fn reset_rule_form(mut s: State) {
-    s.rule_name = ""
-    s.conditions = [ConditionDraft { atom: "", negated: false }]
-    s.conclusion = ""
-    s.editing_rule = .None
-}
-
-pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
-    // Toasts dismiss on the next interaction (the host exposes no scheduled-timer
-    // command); click-to-dismiss still works via DismissToast.
-    if s.toast.len() > 0u64 { s.toast = "" }
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
     match msg {
         .Go(screen) => {
             s.screen = screen
-            s.proof = ""
             s.confirm_project_delete = 0u64
-            true
-        }
-        .DraftName => {
-            s.draft_name = ev.value.clone()
-            true
-        }
-        .DraftStatus => {
-            s.draft_status = ev.value.clone()
-            true
-        }
-        .DraftDue => {
-            s.draft_due = ev.value.clone()
-            true
-        }
+        },
+        .Noop => {},
+        // ── Projects (slice 1) ──
+        .DraftName(val) => { s.draft_name = move val },
+        .DraftStatus(val) => { s.draft_status = move val },
+        .DraftDue(val) => { s.draft_due = move val },
         .Save => {
-            if s.draft_name.trim().is_empty() { return true }
-            if s.editing == 0u64 {
-                s.projects.push(Project {
-                    id: s.next_id,
-                    name: s.draft_name.clone(),
-                    status: s.draft_status.clone(),
-                    due: s.draft_due.clone(),
-                })
-                s.next_id += 1u64
+            if s.draft_name.trim().is_empty() {
+                show_toast(mut s, "Project name is required", "error")
             } else {
-                let editing = s.editing
-                for i in 0..s.projects.len() {
-                    if s.projects[i].id == editing {
-                        s.projects[i].name = s.draft_name.clone()
-                        s.projects[i].status = s.draft_status.clone()
-                        s.projects[i].due = s.draft_due.clone()
-                    }
+                let draft = draft_wire(s)
+                s.projects_status = "saving"
+                if s.editing == 0u64 {
+                    s.save_req = .Some(c.fetch(web.Request.post_json("/projects", draft)))
+                } else {
+                    let id = s.editing
+                    s.save_req = .Some(c.fetch(web.Request.put_json("/projects/${id}", draft)))
                 }
             }
-            queue_projects_save(mut s, mut cmds)
-            reset_draft(mut s)
-            s.confirm_project_delete = 0u64
-            true
-        }
+        },
         .Edit(id) => {
             s.confirm_project_delete = 0u64
             for i in 0..s.projects.len() {
                 if s.projects[i].id == id {
                     s.draft_name = s.projects[i].name.clone()
                     s.draft_status = s.projects[i].status.clone()
-                    s.draft_due = s.projects[i].due.clone()
+                    s.draft_due = s.projects[i].due.clone() ?? ""
                     s.editing = id
                 }
             }
-            true
-        }
+        },
         .Delete(id) => {
             if s.confirm_project_delete != id {
                 // First click arms the confirmation; second click deletes.
                 s.confirm_project_delete = id
-                return true
+            } else {
+                s.confirm_project_delete = 0u64
+                s.pending_delete = id
+                s.projects_status = "deleting"
+                s.delete_req = .Some(c.fetch(web.Request.delete("/projects/${id}")))
             }
-            s.confirm_project_delete = 0u64
-            let kept: Vec<Project> = []
-            for p in s.projects {
-                if p.id != id { kept.push(p.clone()) }
+        },
+        .CancelProjectDelete => { s.confirm_project_delete = 0u64 },
+        .CancelEdit => { reset_draft(mut s) },
+        .ProjectsLoaded(res) => {
+            s.list_req = .None
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status != 200u16 {
+                        s.projects_status = "HTTP ${status}"
+                        show_toast(mut s, "Could not load projects (HTTP ${status})", "error")
+                    } else {
+                        match reply.json<Vec<Project>>() {
+                            .Ok(ps) => {
+                                s.projects = move ps
+                                s.next_id = 1u64
+                                for i in 0..s.projects.len() {
+                                    if s.projects[i].id >= s.next_id {
+                                        s.next_id = s.projects[i].id + 1u64
+                                    }
+                                }
+                                s.projects_status = ""
+                            },
+                            .Err(_) => {
+                                s.projects_status = "bad response"
+                                show_toast(mut s, "Could not read the projects response", "error")
+                            },
+                        }
+                    }
+                },
+                .Err(_) => {
+                    s.projects_status = "offline"
+                    show_toast(mut s, "Could not reach the server — projects not loaded", "error")
+                },
             }
-            s.projects = move kept
-            if s.editing == id { reset_draft(mut s) }
-            queue_projects_save(mut s, mut cmds)
-            show_toast(mut s, "Project deleted", "info")
-            true
-        }
-        .CancelProjectDelete => {
-            s.confirm_project_delete = 0u64
-            true
-        }
-        .CancelEdit => {
-            reset_draft(mut s)
-            true
-        }
-        .FactInput => {
-            s.fact_input = ev.value.clone()
-            true
-        }
+        },
+        .ProjectSaved(res) => {
+            s.save_req = .None
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status < 200u16 || status >= 300u16 {
+                        s.projects_status = ""
+                        show_toast(mut s, "Save failed (HTTP ${status})", "error")
+                    } else {
+                        match reply.json<Project>() {
+                            .Ok(p) => {
+                                let was_editing = s.editing != 0u64
+                                if was_editing {
+                                    for i in 0..s.projects.len() {
+                                        if s.projects[i].id == p.id { s.projects[i] = p.clone() }
+                                    }
+                                } else {
+                                    s.projects.push(p.clone())
+                                }
+                                if p.id >= s.next_id { s.next_id = p.id + 1u64 }
+                                s.projects_status = ""
+                                reset_draft(mut s)
+                                show_toast(mut s, if was_editing { "Project updated" } else { "Project added" }, "success")
+                            },
+                            .Err(_) => {
+                                s.projects_status = ""
+                                show_toast(mut s, "Could not read the save response", "error")
+                            },
+                        }
+                    }
+                },
+                .Err(_) => {
+                    s.projects_status = ""
+                    show_toast(mut s, "Could not save project — is the server running?", "error")
+                },
+            }
+        },
+        .ProjectDeleted(res) => {
+            s.delete_req = .None
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status == 200u16 || status == 204u16 {
+                        let id = s.pending_delete
+                        let kept: Vec<Project> = []
+                        for i in 0..s.projects.len() {
+                            if s.projects[i].id != id { kept.push(s.projects[i].clone()) }
+                        }
+                        s.projects = move kept
+                        if s.editing == id { reset_draft(mut s) }
+                        s.pending_delete = 0u64
+                        s.projects_status = ""
+                        show_toast(mut s, "Project deleted", "info")
+                    } else {
+                        s.pending_delete = 0u64
+                        s.projects_status = ""
+                        show_toast(mut s, "Delete failed (HTTP ${status})", "error")
+                    }
+                },
+                .Err(_) => {
+                    s.pending_delete = 0u64
+                    s.projects_status = ""
+                    show_toast(mut s, "Could not delete project — is the server running?", "error")
+                },
+            }
+        },
+        // ── Rules (slice 2) ──
+        .LoadExample => {
+            push_undo(mut s)
+            s.facts.push("rainy")
+            let wet: Vec<Lite> = []
+            wet.push(Lite { atom: "rainy", negated: false })
+            s.rules.push(Rule { name: "wet roads", conditions: move wet, conclusion: "wet_roads" })
+            let umb: Vec<Lite> = []
+            umb.push(Lite { atom: "wet_roads", negated: false })
+            s.rules.push(Rule { name: "umbrellas", conditions: move umb, conclusion: "umbrellas" })
+            queue_state_save(mut s, mut c)
+            show_toast(mut s, "Example rules added", "success")
+        },
+        .LoadDemo => {
+            s.fixture_req = .Some(c.fetch(web.Request.get("/fixture/golden")))
+        },
+        .FixtureLoaded(res) => {
+            s.fixture_req = .None
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status != 200u16 {
+                        show_toast(mut s, "Could not load the demo (HTTP ${status})", "error")
+                    } else {
+                        match reply.json<KnowledgeWire>() {
+                            .Ok(kb) => {
+                                push_undo(mut s)
+                                s.facts = move kb.facts
+                                s.rules = move kb.rules
+                                s.derived = []
+                                s.proof = ""
+                                s.proof_trace = []
+                                reset_rule_form(mut s)
+                                queue_state_save(mut s, mut c)
+                                show_toast(mut s, "Demo loaded: ${s.rules.len()} rules, ${s.facts.len()} facts", "success")
+                            },
+                            .Err(_) => { show_toast(mut s, "Could not read the demo response", "error") },
+                        }
+                    }
+                },
+                .Err(_) => { show_toast(mut s, "Could not reach the server — demo not loaded", "error") },
+            }
+        },
+        .StateLoaded(res) => {
+            s.state_req = .None
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status == 200u16 {
+                        match reply.json<StateSnapshot>() {
+                            .Ok(snap) => { apply_snapshot(mut s, move snap) },
+                            .Err(_) => { show_toast(mut s, "Could not read the state response", "error") },
+                        }
+                    }
+                },
+                .Err(_) => {}, // offline: keep current state; the projects arm toasts
+            }
+        },
+        .StateSaved(res) => {
+            s.state_save_req = .None
+            match res {
+                .Ok(_) => {},
+                .Err(_) => { show_toast(mut s, "Could not save state — is the server running?", "error") },
+            }
+        },
+        .FactInput(val) => { s.fact_input = move val },
         .AssertFact => {
-            if s.fact_input.len() > 0u64 && !s.facts.contains(s.fact_input.clone()) {
+            if s.fact_input.trim().is_empty() {
+                show_toast(mut s, "Type a fact first", "info")
+            } else if s.facts.contains(s.fact_input.clone()) {
+                s.fact_input = ""
+                show_toast(mut s, "Fact already asserted", "info")
+            } else {
+                let fact = s.fact_input.clone()
                 push_undo(mut s)
-                let fact_name = s.fact_input.clone()
-                s.facts.push(fact_name.clone())
-                queue_state_save(mut s, mut cmds)
-                show_toast(mut s, "Fact asserted: ${fact_name}", "success")
+                s.facts.push(fact.clone())
+                s.fact_input = ""
+                queue_state_save(mut s, mut c)
+                show_toast(mut s, "Fact asserted: ${fact}", "success")
             }
-            s.fact_input = ""
-            true
-        }
-        .RuleName => {
-            s.rule_name = ev.value.clone()
-            true
-        }
-        .CondInput(idx) => {
-            if idx < s.conditions.len() {
-                s.conditions[idx].atom = ev.value.clone()
-            }
-            true
-        }
-        .ToggleCondNot(idx) => {
-            if idx < s.conditions.len() {
-                s.conditions[idx].negated = !s.conditions[idx].negated
-            }
-            true
-        }
-        .AddCondition => {
-            s.conditions.push(ConditionDraft { atom: "", negated: false })
-            true
-        }
-        .RemoveCondition(idx) => {
-            if idx < s.conditions.len() {
+        },
+        .RuleName(val) => { s.rule_name = move val },
+        .CondInput(i, val) => {
+            if i < s.conditions.len() { s.conditions[i].atom = move val }
+        },
+        .ToggleCondNot(i) => {
+            if i < s.conditions.len() { s.conditions[i].negated = !s.conditions[i].negated }
+        },
+        .AddCondition => { s.conditions.push(ConditionDraft { atom: "", negated: false }) },
+        .RemoveCondition(i) => {
+            if i < s.conditions.len() {
                 if s.conditions.len() == 1u64 {
                     // Keep one row visible so the "If" structure is always shown.
                     s.conditions[0] = ConditionDraft { atom: "", negated: false }
                 } else {
-                    let kept = Vec.with_capacity<ConditionDraft>(s.conditions.len() - 1u64)
-                    for i in 0..s.conditions.len() {
-                        if i != idx { kept.push(s.conditions[i].clone()) }
+                    let kept: Vec<ConditionDraft> = []
+                    for j in 0..s.conditions.len() {
+                        if j != i { kept.push(s.conditions[j].clone()) }
                     }
                     s.conditions = move kept
                 }
             }
-            true
-        }
-        .Conclusion => {
-            s.conclusion = ev.value.clone()
-            true
-        }
+        },
+        .Conclusion(val) => { s.conclusion = move val },
         .AddRule => {
-            push_undo(mut s)
-            let conditions = Vec.with_capacity<app.expert.Literal>(s.conditions.len())
-            for c in s.conditions {
-                if c.atom.len() > 0u64 {
-                    conditions.push(app.expert.Literal { atom: c.atom.clone(), negated: c.negated })
+            let conds: Vec<Lite> = []
+            for i in 0..s.conditions.len() {
+                let c = s.conditions[i]
+                if !c.atom.trim().is_empty() {
+                    conds.push(Lite { atom: c.atom.clone(), negated: c.negated })
                 }
             }
-            if conditions.len() == 0u64 { return true }
-            let rule = app.expert.Rule {
-                name: s.rule_name.clone(),
-                conditions: move conditions,
-                conclusion: s.conclusion.clone(),
-            }
-            match s.editing_rule {
-                .Some(idx) => {
-                    if idx < s.rules.len() {
-                        s.rules[idx] = rule
-                    }
+            if conds.len() == 0u64 {
+                show_toast(mut s, "Add at least one condition", "error")
+            } else if s.conclusion.trim().is_empty() {
+                show_toast(mut s, "Add a conclusion (Then)", "error")
+            } else {
+                push_undo(mut s)
+                let rule = Rule { name: s.rule_name.clone(), conditions: move conds, conclusion: s.conclusion.clone() }
+                let was_editing = s.editing_rule.is_some()
+                match s.editing_rule {
+                    .Some(idx) => {
+                        if idx < s.rules.len() { s.rules[idx] = rule }
+                    },
+                    .None => { s.rules.push(rule) },
                 }
-                .None => {
-                    s.rules.push(rule)
-                }
+                reset_rule_form(mut s)
+                queue_state_save(mut s, mut c)
+                show_toast(mut s, if was_editing { "Rule updated" } else { "Rule added" }, "success")
             }
-            let was_editing = s.editing_rule.is_some()
-            reset_rule_form(mut s)
-            queue_state_save(mut s, mut cmds)
-            show_toast(mut s, if was_editing { "Rule updated" } else { "Rule added" }, "success")
-            true
-        }
-        .EditRule(idx) => {
-            if idx < s.rules.len() {
-                let r = s.rules[idx]
+        },
+        .EditRule(i) => {
+            if i < s.rules.len() {
+                let r = s.rules[i]
                 s.rule_name = r.name.clone()
                 s.conclusion = r.conclusion.clone()
-                s.conditions = []
-                for c in r.conditions {
-                    s.conditions.push(ConditionDraft { atom: c.atom.clone(), negated: c.negated })
+                let drafts: Vec<ConditionDraft> = []
+                for j in 0..r.conditions.len() {
+                    let c = r.conditions[j]
+                    drafts.push(ConditionDraft { atom: c.atom.clone(), negated: c.negated })
                 }
-                s.editing_rule = .Some(idx)
+                if drafts.len() == 0u64 { drafts.push(ConditionDraft { atom: "", negated: false }) }
+                s.conditions = move drafts
+                s.editing_rule = .Some(i)
             }
-            true
-        }
-        .DeleteRule(idx) => {
-            if idx < s.rules.len() {
+        },
+        .DeleteRule(i) => {
+            if i < s.rules.len() {
                 push_undo(mut s)
-                let kept = Vec.with_capacity<app.expert.Rule>(s.rules.len() - 1u64)
-                for i in 0..s.rules.len() {
-                    if i != idx { kept.push(s.rules[i].clone()) }
+                let kept: Vec<Rule> = []
+                for j in 0..s.rules.len() {
+                    if j != i { kept.push(s.rules[j].clone()) }
                 }
                 s.rules = move kept
-                // If we were editing this rule or a later one, reset the form
                 match s.editing_rule {
-                    .Some(edit_idx) => {
-                        if edit_idx == idx { reset_rule_form(mut s) }
-                        else if edit_idx > idx { s.editing_rule = .Some(edit_idx - 1u64) }
-                    }
-                    .None => {}
+                    .Some(idx) => {
+                        if idx == i { reset_rule_form(mut s) }
+                        else if idx > i { s.editing_rule = .Some(idx - 1u64) }
+                    },
+                    .None => {},
                 }
-                queue_state_save(mut s, mut cmds)
+                queue_state_save(mut s, mut c)
                 show_toast(mut s, "Rule deleted", "info")
             }
-            true
-        }
-        .CancelRuleEdit => {
-            reset_rule_form(mut s)
-            true
-        }
+        },
+        .CancelRuleEdit => { reset_rule_form(mut s) },
         .RunForward => {
-            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let kb = to_engine_kb(s)
             let result = app.expert.forward_chain(move kb)
             s.derived = result.facts
-            true
-        }
-        .GoalInput => {
-            s.goal = ev.value.clone()
-            true
-        }
+        },
+        .GoalInput(val) => { s.goal = move val },
         .ProveGoal => {
-            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
-            let (result, trace) = app.expert.prove_goal_traced(kb, s.goal.clone())
-            s.proof = if result { "Proved" } else { "Not proved" }
-            s.proof_trace = trace
-            true
-        }
-        .LoadExample => {
-            s.facts.push("rainy")
-            let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
-            wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
-            s.rules.push(app.expert.Rule {
-                name: "wet roads",
-                conditions: wet_conds,
-                conclusion: "wet_roads",
-            })
-            let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
-            umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
-            s.rules.push(app.expert.Rule {
-                name: "umbrellas",
-                conditions: umb_conds,
-                conclusion: "umbrellas",
-            })
-            queue_state_save(mut s, mut cmds)
-            true
-        }
-        .AiInput => {
-            s.ai_input = ev.value.clone()
-            true
-        }
-        .AiGenerate => {
-            if s.ai_input.trim().is_empty() { return true }
-            if s.ai_generating { return true }
-            s.ai_generating = true
-            s.ai_error = ""
-            s.ai_response_body = ""
-            let req_id = s.effects.once(EffectTag.AiGenerate)
-            // Build JSON body properly
-            let body = std.json.encode(RuleGenRequest { text: s.ai_input.clone() })
-            cmds.fetch_req(req_id, "POST", "/rules/generate", body)
-            true
-        }
-        .AiResponseReceived => {
-            s.ai_generating = false
-            if s.ai_response_body.is_empty() {
-                s.ai_error = "Empty response from server"
-                return true
-            }
-            let response = try {
-                std.json.decode<RuleGenResponse>(s.ai_response_body.clone())?
-            } catch {
-                std.json.Bad { .. } => {
-                    s.ai_error = "Failed to parse server response"
-                    return true
+            if s.goal.trim().is_empty() {
+                show_toast(mut s, "Type a goal to prove", "info")
+            } else {
+                let kb = to_engine_kb(s)
+                let (result, trace) = app.expert.prove_goal_traced(kb, s.goal.clone())
+                s.proof = if result { "Proved" } else { "Not proved" }
+                let steps: Vec<ProofStep> = []
+                for i in 0..trace.len() {
+                    steps.push(from_engine_proof(trace[i]))
                 }
+                s.proof_trace = move steps
             }
-            match response.rule {
-                .Some(rule) => {
-                    s.rules.push(rule)
-                    s.ai_input = ""
-                    s.ai_error = ""
-                }
-                .None => {
-                    s.ai_error = response.error ?? "Unknown error from server"
-                }
-            }
-            true
-        }
-        .ChatInput => {
-            s.chat_input = ev.value.clone()
-            true
-        }
-        .ChatSend => {
-            if s.chat_input.trim().is_empty() { return true }
-            if s.chat_pending { return true }
-            // Add user message to history
-            s.chat_messages.push(ChatMessage { role: "user", content: s.chat_input.clone() })
-            s.chat_pending = true
-            s.chat_response_body = ""
-            let req_id = s.effects.once(EffectTag.Chat)
-            // Build request with conversation history + current state
-            let messages = Vec.with_capacity<ChatRequestMessage>(s.chat_messages.len())
-            for m in s.chat_messages {
-                messages.push(ChatRequestMessage { role: m.role.clone(), content: m.content.clone() })
-            }
-            let body = std.json.encode(ChatRequest {
-                messages: move messages,
-                facts: s.facts.clone(),
-                rules: s.rules.clone(),
-            })
-            cmds.fetch_req(req_id, "POST", "/chat", body)
-            s.chat_input = ""
-            true
-        }
-        .ChatResponseReceived => {
-            s.chat_pending = false
-            s.batch_import_pending = false
-            let was_batch = s.batch_import_active
-            s.batch_import_active = false
-            if s.chat_response_body.is_empty() {
-                if was_batch { show_toast(mut s, "Import failed: empty response from the server", "error") }
-                s.chat_messages.push(ChatMessage { role: "error", content: "Error: empty response" })
-                return true
-            }
-            let response = try {
-                std.json.decode<ChatResponse>(s.chat_response_body.clone())?
-            } catch {
-                std.json.Bad { .. } => {
-                    if was_batch { show_toast(mut s, "Import failed: could not understand the server response", "error") }
-                    s.chat_messages.push(ChatMessage { role: "error", content: "Error: failed to parse response" })
-                    return true
-                }
-            }
-            if response.error.is_some() {
-                let err = response.error ?? "Unknown error"
-                if was_batch { show_toast(mut s, "Import failed: ${err.clone()}", "error") }
-                s.chat_messages.push(ChatMessage { role: "error", content: err })
-                return true
-            }
-            // Add assistant message
-            s.chat_messages.push(ChatMessage { role: "assistant", content: response.message.clone() })
-            // Execute action if present, and show result as a system message
-            match response.action {
-                .Some(action_json) => {
-                    let result = execute_chat_action(mut s, action_json, mut cmds)
-                    if result.len() > 0u64 {
-                        s.chat_messages.push(ChatMessage { role: "system", content: result.clone() })
-                        if was_batch { show_toast(mut s, result, "success") }
-                    }
-                }
-                .None => {
-                    if was_batch { show_toast(mut s, response.message.clone(), "info") }
-                }
-            }
-            true
-        }
-        .WizardIntentInput => {
-            s.wizard_intent = ev.value.clone()
-            true
-        }
-        .WizardTotalSlots => {
-            let n = std.num.parse_u64(ev.value.clone()) ?? 3u64
-            s.wizard_total_slots = if n == 0u64 { 3u64 } else { n }
-            true
-        }
-        .WizardStart => {
-            if s.wizard_pending { return true }
-            s.wizard_pending = true
-            s.wizard_error = ""
-            s.wizard_done = false
-            s.wizard_filled_slots = []
-            s.wizard_history = []
-            s.wizard_response_body = ""
-            s.wizard_trace = []
-            let req_id = s.effects.once(EffectTag.Wizard)
-            let body = std.json.encode(WizardRequest {
-                intent: s.wizard_intent.clone(),
-                filled_slots: [],
-                slot_values: std.json.Value.Null,
-                facts: s.facts.clone(),
-                rules: s.rules.clone(),
-                history: [],
-                answer: .None,
-                total_slots: .Some(s.wizard_total_slots),
-            })
-            cmds.fetch_req(req_id, "POST", "/wizard", body)
-            true
-        }
-        .WizardInput => {
-            s.wizard_input = ev.value.clone()
-            true
-        }
-        .WizardSubmit => {
-            if s.wizard_pending { return true }
-            s.wizard_pending = true
-            s.wizard_error = ""
-            s.wizard_response_body = ""
-            let req_id = s.effects.once(EffectTag.Wizard)
-            let body = std.json.encode(WizardRequest {
-                intent: s.wizard_intent.clone(),
-                filled_slots: s.wizard_filled_slots.clone(),
-                slot_values: std.json.Value.Null,
-                facts: s.facts.clone(),
-                rules: s.rules.clone(),
-                history: s.wizard_history.clone(),
-                answer: .Some(s.wizard_input.clone()),
-                total_slots: .Some(s.wizard_total_slots),
-            })
-            cmds.fetch_req(req_id, "POST", "/wizard", body)
-            s.wizard_input = ""
-            true
-        }
-        .WizardResponseReceived => {
-            s.wizard_pending = false
-            if s.wizard_response_body.is_empty() {
-                s.wizard_error = "No response from the server — is it running?"
-                return true
-            }
-            let response = try {
-                std.json.decode<WizardResponse>(s.wizard_response_body.clone())?
-            } catch {
-                std.json.Bad { .. } => {
-                    s.wizard_error = "Could not understand the server response."
-                    return true
-                }
-            }
-            if response.error.is_some() {
-                s.wizard_error = response.error ?? "Unknown error from the server."
-                return true
-            }
-            s.wizard_error = ""
-            // Sync state from server response
-            s.facts = response.facts
-            s.wizard_filled_slots = response.filled_slots
-            s.wizard_history = response.history
-            s.wizard_progress = response.progress
-            s.wizard_done = response.done
-            s.wizard_question = response.question
-            s.wizard_trace = response.trace
-            // Persist to server + localStorage
-            queue_state_save(mut s, mut cmds)
-            cmds.storage_set("blood_state", std.json.encode(build_snapshot(s)))
-            true
-        }
-        .StateLoadResponse => {
-            // Server is the source of truth: apply whenever a valid snapshot
-            // arrives, even if the localStorage cache was applied first.
-            if s.state_load_body.is_empty() { return true }
-            let snapshot = try {
-                std.json.decode<StateSnapshot>(s.state_load_body.clone())?
-            } catch {
-                std.json.Bad { .. } => return true
-            }
-            s.state_loaded = true
-            // Restore state from server
-            s.facts = snapshot.facts
-            s.rules = snapshot.rules
-            s.wizard_intent = snapshot.wizard_intent
-            s.wizard_filled_slots = snapshot.wizard_filled_slots
-            s.wizard_history = snapshot.wizard_history
-            s.wizard_done = snapshot.wizard_done
-            true
-        }
-        .StateStorageLoaded => {
-            // localStorage cache is a fallback: only apply if the server
-            // has not delivered a snapshot yet.
-            if s.state_loaded { return true }
-            if s.state_storage_body.is_empty() { return true }
-            let snapshot = try {
-                std.json.decode<StateSnapshot>(s.state_storage_body.clone())?
-            } catch {
-                std.json.Bad { .. } => return true
-            }
-            s.state_loaded = true
-            s.facts = snapshot.facts
-            s.rules = snapshot.rules
-            s.wizard_intent = snapshot.wizard_intent
-            s.wizard_filled_slots = snapshot.wizard_filled_slots
-            s.wizard_history = snapshot.wizard_history
-            s.wizard_done = snapshot.wizard_done
-            true
-        }
-        .ProjectsLoaded => {
-            if s.projects_loaded { return true }
-            if s.projects_store_body.is_empty() { return true }
-            let store = try {
-                std.json.decode<ProjectsStore>(s.projects_store_body.clone())?
-            } catch {
-                std.json.Bad { .. } => return true
-            }
-            s.projects = store.projects
-            s.next_id = store.next_id
-            s.projects_loaded = true
-            true
-        }
-        .ExportState => {
-            // Copy state JSON to clipboard
-            let json = std.json.encode(build_snapshot(s))
-            cmds.clipboard_write(json)
-            show_toast(mut s, "State JSON copied to clipboard", "success")
-            true
-        }
-        .ImportState => {
-            let json = s.import_text.clone()
-            if json.trim().is_empty() {
-                show_toast(mut s, "Paste exported state JSON first", "info")
-                return true
-            }
-            let snapshot = try {
-                std.json.decode<StateSnapshot>(json)?
-            } catch {
-                std.json.Bad { .. } => {
-                    show_toast(mut s, "Import failed: invalid state JSON", "error")
-                    return true
-                }
-            }
-            push_undo(mut s)
-            s.facts = snapshot.facts
-            s.rules = snapshot.rules
-            s.wizard_intent = snapshot.wizard_intent
-            s.wizard_filled_slots = snapshot.wizard_filled_slots
-            s.wizard_history = snapshot.wizard_history
-            s.wizard_done = snapshot.wizard_done
-            s.import_text = ""
-            queue_state_save(mut s, mut cmds)
-            show_toast(mut s, "State imported", "success")
-            true
-        }
-        .ImportText => {
-            s.import_text = ev.value.clone()
-            true
-        }
-        .Undo => {
-            if s.undo_stack.len() > 0u64 {
-                // Push current state to redo
-                s.redo_stack.push(build_snapshot(s))
-                // Pop from undo and restore
-                let snapshot = try { s.undo_stack.pop()? } catch { std.NotFound { .. } => return true }
-                s.facts = snapshot.facts
-                s.rules = snapshot.rules
-                s.wizard_intent = snapshot.wizard_intent
-                s.wizard_filled_slots = snapshot.wizard_filled_slots
-                s.wizard_history = snapshot.wizard_history
-                s.wizard_done = snapshot.wizard_done
-                queue_state_save(mut s, mut cmds)
-            }
-            true
-        }
-        .Redo => {
-            if s.redo_stack.len() > 0u64 {
-                // Push current state to undo
-                s.undo_stack.push(build_snapshot(s))
-                // Pop from redo and restore
-                let snapshot = try { s.redo_stack.pop()? } catch { std.NotFound { .. } => return true }
-                s.facts = snapshot.facts
-                s.rules = snapshot.rules
-                s.wizard_intent = snapshot.wizard_intent
-                s.wizard_filled_slots = snapshot.wizard_filled_slots
-                s.wizard_history = snapshot.wizard_history
-                s.wizard_done = snapshot.wizard_done
-                queue_state_save(mut s, mut cmds)
-            }
-            true
-        }
-        .ToggleValidation => {
-            s.validation_expanded = !s.validation_expanded
-            true
-        }
-        .RuleSearch => {
-            s.rule_search = ev.value.clone()
-            true
-        }
-        .SandboxInput => {
-            s.sandbox_input = ev.value.clone()
-            true
-        }
+        },
+        .RuleSearch(val) => { s.rule_search = move val },
+        .ToggleValidation => { s.validation_expanded = !s.validation_expanded },
+        .ToggleSandbox => { s.sandbox_expanded = !s.sandbox_expanded },
+        .SandboxInput(val) => { s.sandbox_input = move val },
         .SandboxRun => {
-            // Run forward chaining with sandbox facts + real facts, without mutating real state
-            let sandbox_facts = Vec.with_capacity<str>(s.facts.len() + 4)
-            for f in s.facts { sandbox_facts.push(f.clone()) }
-            // Parse comma-separated sandbox input
+            // Additive what-if: sandbox facts + real facts, real state untouched.
+            let facts: Vec<str> = []
+            for i in 0..s.facts.len() { facts.push(s.facts[i].clone()) }
             for part in s.sandbox_input.split(",") {
                 let trimmed = part.trim()
-                if trimmed.len() > 0u64 && !sandbox_facts.contains(trimmed.clone()) {
-                    sandbox_facts.push(trimmed.clone())
+                if trimmed.len() > 0u64 && !facts.contains(trimmed.clone()) {
+                    facts.push(trimmed.clone())
                 }
             }
-            let kb = app.expert.Knowledge { facts: move sandbox_facts, rules: s.rules.clone() }
+            let kb = app.expert.Knowledge { facts: move facts, rules: to_engine_rules(s.rules) }
             let result = app.expert.forward_chain(move kb)
             s.sandbox_results = result.facts
-            true
-        }
-        .ToggleSandbox => {
-            s.sandbox_expanded = !s.sandbox_expanded
-            true
-        }
+        },
+        // ── Wizard (slice 3) ──
+        .WizardIntentInput(val) => { s.wizard_intent = move val },
+        .WizardTotalSlots(val) => {
+            let n = std.num.parse_u64(val) ?? 3u64
+            s.wizard_total_slots = if n == 0u64 { 3u64 } else { n }
+        },
+        .WizardStart => {
+            if !s.wizard_pending {
+                s.wizard_pending = true
+                s.wizard_error = ""
+                s.wizard_done = false
+                s.wizard_filled_slots = []
+                s.wizard_history = []
+                s.wizard_trace = []
+                s.wizard_question = .None
+                s.wizard_progress = WizardProgress { current: 0u64, total: s.wizard_total_slots }
+                s.wizard_req = .Some(c.fetch(web.Request.post_json("/wizard", wizard_request(s, .None))))
+            }
+        },
+        .WizardInput(val) => { s.wizard_input = move val },
+        .WizardSubmit => {
+            if !s.wizard_pending && !s.wizard_input.trim().is_empty() {
+                s.wizard_pending = true
+                s.wizard_error = ""
+                let answer = s.wizard_input.clone()
+                s.wizard_req = .Some(c.fetch(web.Request.post_json("/wizard", wizard_request(s, .Some(move answer)))))
+                s.wizard_input = ""
+            }
+        },
         .WizardBack => {
-            // Go back to the previous question in history
             if s.wizard_history.len() > 1u64 {
-                // Remove the last (current, unanswered) question
                 let _ = s.wizard_history.pop() ?? WizardQA { question: "", answer: "", slot_name: "" }
-                // The new last entry has the previous question — load its answer into input
                 let last_idx = s.wizard_history.len() - 1u64
                 let last = s.wizard_history[last_idx].clone()
                 s.wizard_input = last.answer.clone()
-                // Remove it from history so it can be re-answered
                 let _ = s.wizard_history.pop() ?? WizardQA { question: "", answer: "", slot_name: "" }
-                // Also remove from filled slots
-                if s.wizard_filled_slots.contains(last.slot_name.clone()) {
-                    let kept = Vec.with_capacity<str>(s.wizard_filled_slots.len())
-                    for slot in s.wizard_filled_slots {
-                        if slot != last.slot_name { kept.push(slot.clone()) }
-                    }
-                    s.wizard_filled_slots = move kept
+                let kept: Vec<str> = []
+                for i in 0..s.wizard_filled_slots.len() {
+                    if s.wizard_filled_slots[i] != last.slot_name { kept.push(s.wizard_filled_slots[i].clone()) }
                 }
-                // Restore the question display
-                s.wizard_question = .Some(WizardQuestion {
-                    text: last.question.clone(),
-                    slot_name: last.slot_name.clone(),
-                    question_type: "text",
-                    options: [],
-                })
+                s.wizard_filled_slots = move kept
+                s.wizard_question = .Some(WizardQuestion { text: last.question.clone(), slot_name: last.slot_name.clone(), question_type: "text", options: [] })
                 s.wizard_done = false
-                // Recompute progress
-                s.wizard_progress = WizardProgress {
-                    current: s.wizard_filled_slots.len(),
-                    total: s.wizard_total_slots,
+                s.wizard_error = ""
+                s.wizard_progress = WizardProgress { current: s.wizard_filled_slots.len(), total: s.wizard_total_slots }
+            }
+        },
+        .WizardLoaded(res) => {
+            s.wizard_req = .None
+            s.wizard_pending = false
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status != 200u16 {
+                        s.wizard_error = "Wizard request failed (HTTP ${status})"
+                    } else {
+                        match reply.json<WizardResponseWire>() {
+                            .Ok(wr) => {
+                                let err = wr.error.clone()
+                                if err is .Some(e) {
+                                    s.wizard_error = move e
+                                } else {
+                                    s.wizard_error = ""
+                                    s.wizard_question = wr.question.clone()
+                                    s.wizard_progress = wr.progress
+                                    s.wizard_done = wr.done
+                                    s.wizard_trace = wr.trace.clone()
+                                    s.facts = wr.facts.clone()
+                                    s.wizard_filled_slots = wr.filled_slots.clone()
+                                    s.wizard_history = wr.history.clone()
+                                    queue_state_save(mut s, mut c)
+                                }
+                            },
+                            .Err(_) => { s.wizard_error = "Could not read the wizard response" },
+                        }
+                    }
+                },
+                .Err(_) => { s.wizard_error = "Could not reach the server — is it running?" },
+            }
+        },
+        // ── Assistant (slice 3) ──
+        .ChatInput(val) => { s.chat_input = move val },
+        .ChatSend => {
+            if !s.chat_pending && !s.chat_input.trim().is_empty() {
+                s.chat_pending = true
+                let content = s.chat_input.clone()
+                s.chat_messages.push(ChatMessage { role: "user", content: move content })
+                s.chat_input = ""
+                s.chat_req = .Some(c.fetch(web.Request.post_json("/chat", chat_request(s))))
+            }
+        },
+        .ChatLoaded(res) => {
+            s.chat_req = .None
+            s.chat_pending = false
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status != 200u16 {
+                        push_chat(mut s, "error", "Chat request failed (HTTP ${status})")
+                    } else {
+                        match reply.json<ChatResponseWire>() {
+                            .Ok(cr) => {
+                                let err = cr.error.clone()
+                                if err is .Some(e) {
+                                    push_chat(mut s, "error", move e)
+                                } else {
+                                    push_chat(mut s, "assistant", cr.message.clone())
+                                    match cr.action {
+                                        .Some(action) => {
+                                            let result = execute_chat_action(mut s, action, mut c)
+                                            if !result.is_empty() {
+                                                push_chat(mut s, "system", result)
+                                            }
+                                        },
+                                        .None => {},
+                                    }
+                                }
+                            },
+                            .Err(_) => { push_chat(mut s, "error", "Could not read the chat response") },
+                        }
+                    }
+                },
+                .Err(_) => { push_chat(mut s, "error", "Could not reach the server — is it running?") },
+            }
+        },
+        // ── Settings (slice 3) ──
+        .ImportText(val) => { s.import_text = move val },
+        .ImportState => {
+            if s.import_text.trim().is_empty() {
+                show_toast(mut s, "Paste exported state JSON first", "info")
+            } else {
+                match decode_snapshot(s.import_text.clone()) {
+                    .Some(snap) => {
+                        push_undo(mut s)
+                        apply_snapshot(mut s, move snap)
+                        s.import_text = ""
+                        queue_state_save(mut s, mut c)
+                        show_toast(mut s, "State imported", "success")
+                    },
+                    .None => { show_toast(mut s, "Import failed: invalid state JSON", "error") },
                 }
             }
-            true
-        }
-        .DismissToast => {
-            s.toast = ""
-            true
-        }
-        .BatchImportText => {
-            s.batch_import_text = ev.value.clone()
-            true
-        }
-        .BatchImportRun => {
-            if s.batch_import_pending || s.batch_import_text.trim().is_empty() { return true }
-            s.batch_import_pending = true
-            s.batch_import_active = true
-            // Send to chat endpoint as a create_ruleset request
-            let req_id = s.effects.once(EffectTag.Chat)
-            let messages = Vec.with_capacity<ChatRequestMessage>(1)
-            messages.push(ChatRequestMessage {
-                role: "user",
-                content: "Create a ruleset from these rules described in plain English. Return a create_ruleset action with all rules. Rules to create:\n${s.batch_import_text}",
-            })
-            let body = std.json.encode(ChatRequest {
-                messages: move messages,
-                facts: s.facts.clone(),
-                rules: s.rules.clone(),
-            })
-            cmds.fetch_req(req_id, "POST", "/chat", body)
-            s.batch_import_text = ""
-            show_toast(mut s, "Batch import started...", "info")
-            true
-        }
-        .LoadGoldenFixture => {
-            let req_id = s.effects.once(EffectTag.FixtureLoad)
-            cmds.fetch_get(req_id, "/fixture/golden")
-            true
-        }
-        .FixtureLoaded => {
-            if s.fixture_body.is_empty() { return true }
-            let kb = try {
-                std.json.decode<app.expert.Knowledge>(s.fixture_body.clone())?
-            } catch {
-                std.json.Bad { .. } => return true
+        },
+        .Undo => {
+            if s.undo_stack.len() > 0u64 {
+                s.redo_stack.push(build_snapshot(s))
+                let snap = s.undo_stack.pop() ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
+                apply_snapshot(mut s, move snap)
+                queue_state_save(mut s, mut c)
             }
-            push_undo(mut s)
-            s.facts = kb.facts
-            s.rules = kb.rules
-            s.derived = []
-            s.proof = ""
-            s.proof_trace = []
-            queue_state_save(mut s, mut cmds)
-            show_toast(mut s, "Demo loaded: ${s.rules.len()} rules, ${s.facts.len()} facts", "success")
-            true
-        }
+        },
+        .Redo => {
+            if s.redo_stack.len() > 0u64 {
+                s.undo_stack.push(build_snapshot(s))
+                let snap = s.redo_stack.pop() ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
+                apply_snapshot(mut s, move snap)
+                queue_state_save(mut s, mut c)
+            }
+        },
+        .BatchImportText(val) => { s.batch_import_text = move val },
+        .BatchImportRun => {
+            if !s.batch_pending && !s.batch_import_text.trim().is_empty() {
+                s.batch_pending = true
+                let text = s.batch_import_text.clone()
+                s.batch_import_text = ""
+                let messages: Vec<ChatMessage> = [ChatMessage {
+                    role: "user",
+                    content: "Create a ruleset from these rules described in plain English. Return a create_ruleset action with all rules. Rules to create:\n${text}",
+                }]
+                let body = ChatRequestWire { messages: move messages, facts: s.facts.clone(), rules: s.rules.clone() }
+                s.batch_req = .Some(c.fetch(web.Request.post_json("/chat", body)))
+                show_toast(mut s, "Batch import started...", "info")
+            }
+        },
+        .BatchLoaded(res) => {
+            s.batch_req = .None
+            s.batch_pending = false
+            match res {
+                .Ok(reply) => {
+                    let status = reply.status
+                    if status != 200u16 {
+                        show_toast(mut s, "Import failed (HTTP ${status})", "error")
+                    } else {
+                        match reply.json<ChatResponseWire>() {
+                            .Ok(cr) => {
+                                let err = cr.error.clone()
+                                if err is .Some(e) {
+                                    show_toast(mut s, "Import failed: ${e}", "error")
+                                } else {
+                                    match cr.action {
+                                        .Some(action) => {
+                                            let result = execute_chat_action(mut s, action, mut c)
+                                            if result.is_empty() {
+                                                show_toast(mut s, "Import finished with no changes", "info")
+                                            } else {
+                                                show_toast(mut s, result, "success")
+                                            }
+                                        },
+                                        .None => { show_toast(mut s, cr.message.clone(), "info") },
+                                    }
+                                }
+                            },
+                            .Err(_) => { show_toast(mut s, "Import failed: could not read the response", "error") },
+                        }
+                    }
+                },
+                .Err(_) => { show_toast(mut s, "Import failed: could not reach the server", "error") },
+            }
+        },
+        // ── Shared ──
+        .DismissToast(seq) => {
+            if s.toast_seq == seq { s.toast = "" }
+        },
+    }
+}
+
+/// Subscriptions: route each in-flight request's reply to its message, and
+/// auto-expire the toast with a declarative timer (keyed by toast_seq so a
+/// stale timer cannot clear a newer toast).
+pub fn listen(s: State, mut sub: web.Subs<Msg>) {
+    if s.list_req is .Some(id) {
+        sub.response(id, { move r => .ProjectsLoaded(move r) })
+    }
+    if s.save_req is .Some(id) {
+        sub.response(id, { move r => .ProjectSaved(move r) })
+    }
+    if s.delete_req is .Some(id) {
+        sub.response(id, { move r => .ProjectDeleted(move r) })
+    }
+    if s.state_req is .Some(id) {
+        sub.response(id, { move r => .StateLoaded(move r) })
+    }
+    if s.state_save_req is .Some(id) {
+        sub.response(id, { move r => .StateSaved(move r) })
+    }
+    if s.fixture_req is .Some(id) {
+        sub.response(id, { move r => .FixtureLoaded(move r) })
+    }
+    if s.wizard_req is .Some(id) {
+        sub.response(id, { move r => .WizardLoaded(move r) })
+    }
+    if s.chat_req is .Some(id) {
+        sub.response(id, { move r => .ChatLoaded(move r) })
+    }
+    if s.batch_req is .Some(id) {
+        sub.response(id, { move r => .BatchLoaded(move r) })
+    }
+    if s.toast.len() > 0u64 {
+        sub.after("toast-${s.toast_seq}", std.time.millis(4000), .DismissToast(s.toast_seq))
     }
 }
