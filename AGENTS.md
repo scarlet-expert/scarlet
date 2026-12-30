@@ -11,7 +11,7 @@ API (`/state`, `/projects`); the v4 runtime has no storage commands.
 |---|---|---|
 | `server/` | Blood package: HTTP+SQLite JSON API (`main.blood`) + pure rule engine (`expert.blood`, namespace `app.expert`) | `server/AGENTS.md` |
 | `web/` | Current web UI: blood-web island (declarative DOM, selectable text) | `web/AGENTS.md` |
-| `native/` | Legacy pkg/ui Wasm app, kept so native desktop apps remain an option | `native/AGENTS.md` |
+| `native/` | Legacy pkg/ui Wasm app (native desktop option) | `native/AGENTS.md` |
 | `update.sh` | Upgrades everything: Blood compiler + all package deps + verify | — |
 
 Blood package and namespace names (`app`, `app.expert`, `starter`) are
@@ -20,56 +20,46 @@ independent of folder names and intentionally unchanged.
 ## Skills — consult before writing Blood code
 
 - **blood**: the Blood language skill, shipped with the compiler repo
-  (`anomalyco/blood`, `skills/blood/SKILL.md`) — write/not-write syntax table,
-  stdlib signatures, pitfalls, CLI reference. Offline: `blood guide`,
+  (`anomalyco/blood`, `skills/blood/SKILL.md`) — syntax table, stdlib
+  signatures, pitfalls, CLI reference. Offline: `blood guide`,
   `blood guide std`, `blood guide list`.
-- **blood-web**: the blood-web skill, installed as a user-level Vibe skill —
-  v4 island anatomy (`App`/`State`/`Msg`/`on`/`listen`/`draw` + `bw_call`
-  export), `web.View` API cheatsheet, wasm build + `data-bw-*` host-page
-  hosting, `TestApp` browserless tests. Upstream: `github.com/anomalyco/blood-web`
-  (`dev` branch; `examples/crud/` is the reference app). The dep is rev-pinned
-  in `web/package.blood`.
+- **blood-web**: user-level Vibe skill — v4 island anatomy
+  (`App`/`State`/`Msg`/`on`/`listen`/`draw` + `bw_call`), `web.View` API,
+  wasm build + `data-bw-*` hosting, `TestApp` browserless tests. Upstream:
+  `github.com/anomalyco/blood-web` (`dev`). The dep is rev-pinned in
+  `web/package.blood`.
 
 ## Always search Blood docs and skills before solving a problem
 
 Before implementing any feature or fix, proactively check:
 
 1. **`blood guide <topic>`** — language features, stdlib signatures, patterns
-   (try: `overview`, `std`, `language`, `ownership`, `effects`, `bytes`,
-   `packages`, `concurrency`, `testing`, `ui`, `perf`, `ffi`, `style`,
-   `naming`, `traps`, `upgrading`)
-2. **`blood map '<pattern>' --docs`** — available APIs and their signatures
-   (e.g. `blood map 'http.Client' --docs`, `blood map 'std.json' --docs`);
-   `blood show --docs SYM` for a single definition
+   (`blood guide list` shows all topics)
+2. **`blood map '<pattern>' --docs`** — APIs and signatures
+   (e.g. `blood map 'http.Client' --docs`); `blood show --docs SYM` for one
+   definition
 3. **`blood pkg search <keyword>`** — relevant first-party packages
-   (e.g. `blood pkg search llm`, `blood pkg search grammar`)
-4. **The blood skill** — when available, for syntax/pitfalls/CLI reference
+4. **The blood skill** — syntax/pitfalls/CLI reference
 5. **Blood repo examples** — `references/`, `examples/`, `pkg/ui/examples/`
    in the compiler repo checkout
-
-This ensures we leverage all relevant language features, stdlib functions,
-and first-party packages rather than reimplementing from scratch.
 
 ## Choose the best UX option given constraints
 
 When implementing features, always evaluate the best UX approach considering:
 
 1. **Platform constraints** — WASM islands have `caps: []` (no direct network
-   calls); worker threads can't access non-shareable extern services
-   (`std.sys.Env`, `std.sys.Stdio`); `Msg` must be `Copy`.
+   calls); worker threads can't access non-shareable extern services; `Msg`
+   must be `Copy`.
 2. **User experience** — prefer immediate feedback (client-side computation)
    over async round-trips when the async path is complex or unreliable.
 3. **Complexity vs. benefit** — if the "correct" approach requires significant
-   infrastructure (e.g. fetch reply routing via `listen`/`Subs` subscriptions),
-   consider a simpler alternative that works today.
+   infrastructure, consider a simpler alternative that works today.
 4. **Progressive enhancement** — start with what works, document what's needed
    to upgrade, and let the user decide when to invest in the complex path.
 
-Examples of this principle in action:
-- Client-side rule parsing over server-based AI generation (immediate feedback,
-  no async complexity)
-- Server stub endpoint with clear error messages over silent failures
-- In-memory island state over server persistence (simpler, works offline)
+Examples: client-side rule parsing over server AI generation; stub endpoints
+with clear errors over silent failures; in-memory island state over server
+persistence.
 
 ## Quick commands
 
@@ -95,99 +85,71 @@ cd web && blood test               # island reducer + view-render tests
 
 Every code change must pass the full Blood verification loop before committing:
 
-| Step | Command | What it verifies |
-|---|---|---|
-| **Type check** | `blood check` | Types, effect/capability tracking, ownership |
-| **Unit tests** | `blood test` | Correctness of pure functions, reducers, API handlers |
-| **Property tests** | `blood test` (with `verify` dep) | Invariants hold across random inputs (shrinking, replay) |
-| **Lint** | `blood lint` | Style, naming, unused variables, affine violations |
-| **Dead code** | `blood lint --dead` | Tree-shaking: unreachable functions, unused exports |
-| **Build** | `blood build --opt z` (web: `./build.sh`) | Wasm size, linking, optimization |
+| Step | Command |
+|---|---|
+| **Type check** | `blood check` |
+| **Unit + property tests** | `blood test` (property tests via the `verify` dep) |
+| **Lint** | `blood lint` |
+| **Dead code** | `blood lint --dead` |
+| **Build** | `blood build --opt z` (web: `./build.sh`) |
 
 ### Property testing with `verify`
 
-Add `verify` as a test dependency in `package.blood`:
-
-```blood
-test_deps: [Dep { name: "verify", source: .Blood }]
-```
-
-Write property tests using `verify.property(TrialOptions, |mut t| -> bool)`:
-
-```blood
-test "forward_chain is idempotent" {
-    verify.property(verify.TrialOptions { seed: 42u64, trials: 200u64 }, |mut t| -> bool {
-        let base = random_kb(mut t)
-        let once = app.expert.forward_chain(clone_kb(base))
-        let twice = app.expert.forward_chain(clone_kb(once))
-        once.facts.len() == twice.facts.len()
-    })
-}
-```
-
-See `server/expert_tests.blood` for the full property test suite (idempotence,
-monotonicity, traced/untraced consistency, backward chaining soundness) and the
-golden fixture acceptance tests (forward chaining, backward chaining, retraction).
+Add `verify` as a test dependency in `package.blood`
+(`test_deps: [Dep { name: "verify", source: .Blood }]`) and write
+`verify.property(...)` tests. See `server/expert_tests.blood` for the full
+suite (idempotence, monotonicity, chaining soundness, golden fixture).
 
 ### Mocking HTTP clients
 
-Use `http.Client.Stub` for testing HTTP-dependent code without real network calls:
-
-```blood
-test "generate rule calls Mistral API" {
-    provide { http.Client.Stub(...) } {
-        // ... test the endpoint
-    }
-}
-```
+Use `http.Client.Stub(...)` inside a test's `provide { ... }` block — see the
+loopback tests in `server/main_tests.blood`.
 
 ## Conventions
 
-- **Upstream is authoritative.** Changes from the anomaly org (blood compiler,
-  blood-web, first-party packages) define the intended direction: adapt Scarlet
-  to upstream rather than forking to preserve old APIs. Dependency pins (e.g.
-  the blood-web `rev` pin in `web/package.blood`) are temporary compatibility
-  holds until the upstream redesign is adopted — not a permanent fork. Follow
-  upstream migration guides (e.g. the toolchain's `share/migrations/UPGRADE.md`)
-  as the source of truth, and fork + PR upstream only for genuine defects found
-  in real usage, not for design disagreements.
+- **Upstream is authoritative.** Anomaly-org changes (blood compiler,
+  blood-web, first-party packages) define the intended direction: adapt
+  Scarlet to upstream rather than forking to preserve old APIs. Dependency
+  pins (e.g. the blood-web `rev` pin in `web/package.blood`) are temporary
+  compatibility holds, not a permanent fork. Follow upstream migration guides
+  (the toolchain's `share/migrations/UPGRADE.md`) as source of truth; fork +
+  PR upstream only for genuine defects found in real usage.
+- **Doc freshness.** Query live symbols/docs via `blood map` / `blood show`
+  instead of copying inventories into markdown; keep `AGENTS.md` files
+  ≤ 8 KiB with zero `file:line` refs or broken paths (upstream blood repo rule).
+- **Test placement and file size.** Tests live in sibling `*_tests.blood`
+  files, never inline in implementation files; keep every `.blood` file
+  ≤ 800 lines (blood-web CI invariant) — split by topic as files grow.
 - The rule engine (`server/expert.blood`) is pure (no effects) and shared:
   `web/build.sh` and `native/build.sh` stage a fresh copy at build time;
   the single source of truth stays in `server/`.
 - State persists to SQLite via the server API (`GET/PUT /state`, `/projects`
-  CRUD). The blood-web v4 runtime has no storage/clipboard commands; the
-  island loads state on mount via `on_mount` fetches and saves after
-  mutations. Export uses the declarative `Tap.Copy`.
+  CRUD); v4 has no storage/clipboard commands, so the island loads on mount
+  via `on_mount` fetches and saves after mutations. Export uses `Tap.Copy`.
 - The golden fixture (`app.expert.golden_fixture()`) is the acceptance test
-  reference: umbrella domain, 3 rules, covers forward chaining, backward
-  chaining, and retraction. Load via button or `GET /fixture/golden`.
+  reference (umbrella domain, 3 rules; forward + backward chaining, retraction).
+  Load via button or `GET /fixture/golden`.
 - The palette is scarlet-themed (OKLCH hue 25). Re-theme via
   `web/tools/palette.py` — never edit `host/palette.css` by hand.
 - Generated files (never edit by hand): `web/expert.blood` (staged engine
-  copy), `web/host/palette.css` (palette generator output), all `dist/` output.
+  copy), `web/host/palette.css`, all `dist/` output.
 - Machine-local paths (Blood repo checkout, wasi-sdk) come from `.env`
-  (gitignored; copy `.env.example`) or environment variables — never commit
-  local absolute paths.
+  (gitignored; copy `.env.example`) — never commit local absolute paths.
 - Keep test artifacts out of the project: run playwright-cli from `/tmp`
   (screenshots go to `/tmp/blood-ui-test`).
 - Native builds and tests need a clean `PATH` (wasi-sdk first breaks native
   linking); `web/build.sh` sets the wasm toolchain itself.
-- **Blood 0.0.28 language notes** (from the toolchain's `share/skill/SKILL.md`,
-  which matches upstream `origin/dev`):
-  - Views do not keep buffers alive: own `view T` via `.to_owned()` (`.clone()`
-    keeps the view), slices via `.to_vec()`. Hoist interpolated strings into
-    named locals before passing them as `view str` attr/option fields.
-  - Fallible std ops raise: `Vec.pop/remove/get` (`std.NotFound`),
-    `std.json.decode` (`fails { std.json.Bad }`). Handle with `?? fallback` or
-    `try { expr? } catch { E { .. } => … }`; prefer `reply.json<T>()` for fetch
-    replies (returns a matchable `Result`).
-  - `mut`/`move` params require `mut`/`move` at the call site too
-    (`convention_mismatch`); read-borrow is the default. `let mut` was removed —
-    locals are mutable until borrowed.
-  - Quotes inside `${…}` interpolations are written unescaped (0.0.28 lexer).
+- **Blood 0.0.28 language notes** (condensed; full list in the toolchain's
+  `share/skill/SKILL.md`, matching upstream `origin/dev`):
+  - Views do not keep buffers alive: own `view T` via `.to_owned()`, slices
+    via `.to_vec()`; hoist interpolated strings into locals before `view str`
+    fields.
+  - Fallible std ops raise (`Vec.pop/remove/get`, `std.json.decode`): handle
+    with `?? fallback` or `try { expr? } catch { … }`; prefer `reply.json<T>()`
+    for fetch replies.
+  - `mut`/`move` params require `mut`/`move` at call sites; `let mut` was
+    removed — locals are mutable until borrowed.
   - Stored closures (`fn(..)`) can't capture; one statement per line; no
-    trailing `;`. Leading-dot variants need an expected type.
+    trailing `;`.
   - Finish gate: `blood check` + `blood lint` (+ `blood build` for binaries);
-    `blood test` exits 2 on 0 matches. `blood show --docs SYM` for one
-    definition, `blood map --sig 'std.*'` for signatures, `blood guide list`
-    for topics.
+    `blood test` exits 2 on 0 matches.

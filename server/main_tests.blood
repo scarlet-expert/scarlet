@@ -1,0 +1,246 @@
+/// Tests for the HTTP API server and end-to-end journeys in main.blood.
+namespace app
+
+test "projects crud over loopback" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let made = api.create(Project.Draft { name: "website", status: "active", due: .None })?
+        assert made.name == "website"
+        assert api.get(made.id)? == made
+        assert api.list()?.len() == 1
+        let updated = api.update(made.id, Project.Draft { name: "website v2", status: "done", due: .Some("2026-01-31") })?
+        assert updated.status == "done"
+        assert updated.due == .Some("2026-01-31")
+        api.delete(made.id)?
+        assert api.list()?.len() == 0
+    }
+}
+
+test "root redirects to the wasm ui and missing static files 404" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let root = http.call(.Get, "/")
+        assert root.status == 303
+        assert root.headers.contains("Location: /static/index.html")
+        let missing = http.call(.Get, "/static/nope.js")
+        assert missing.status == 404
+    }
+}
+
+test "static files are read with content types" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dist")?
+        std.sys.write_text("dist/app.js", "let x = 1")?
+        let res = read_static("dist", "app.js")?
+        assert res.status == 200
+        assert res.content_type == "text/javascript; charset=utf-8"
+    }
+}
+
+// ── E2E contract test: wizard with chaining trace ───────────────────────────
+
+test "e2e: wizard chaining trace shows each exploration step" {
+    // Simulated ruleset: rainy → wet_roads → umbrellas
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+    umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
+
+    let rules = Vec.with_capacity<app.expert.Rule>(2)
+    rules.push(app.expert.Rule {
+        name: "wet roads",
+        conditions: wet_conds,
+        conclusion: "wet_roads",
+    })
+    rules.push(app.expert.Rule {
+        name: "umbrellas",
+        conditions: umb_conds,
+        conclusion: "umbrellas",
+    })
+
+    // Turn 1: user says "rainy" — forward chain should fire both rules
+    let facts = Vec.with_capacity<str>(1)
+    facts.push("rainy")
+    let kb = app.expert.Knowledge { facts: move facts, rules: move rules }
+    let (derived, trace) = app.expert.forward_chain_traced(move kb)
+
+    // Verify: both rules fired in order
+    assert trace.len() == 2u64
+    assert trace[0].kind == "fire"
+    assert trace[0].rule_name == "wet roads"
+    assert trace[1].kind == "fire"
+    assert trace[1].rule_name == "umbrellas"
+
+    // Verify: derived facts include all three
+    assert derived.facts.contains("rainy")
+    assert derived.facts.contains("wet_roads")
+    assert derived.facts.contains("umbrellas")
+
+    // Turn 2: no new facts — forward chain should fire nothing
+    let kb2 = app.expert.Knowledge { facts: derived.facts.clone(), rules: [] }
+    let (_, trace2) = app.expert.forward_chain_traced(move kb2)
+    assert trace2.len() == 0u64
+}
+
+test "e2e: wizard progress denominator grows with chaining" {
+    // Simulate: 1 initial fact, 2 rules → total explorable = 1 + 2 = 3
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let rules = Vec.with_capacity<app.expert.Rule>(1)
+    rules.push(app.expert.Rule {
+        name: "wet roads",
+        conditions: wet_conds,
+        conclusion: "wet_roads",
+    })
+
+    let facts = Vec.with_capacity<str>(1)
+    facts.push("rainy")
+    let kb = app.expert.Knowledge { facts: move facts, rules: move rules }
+    let (derived, trace) = app.expert.forward_chain_traced(move kb)
+
+    // After chaining: 2 facts (rainy, wet_roads), 1 rule fired
+    // Progress: current=1 (filled), total=2 (facts) + 1 (rules) = 3
+    assert derived.facts.len() == 2u64
+    assert trace.len() == 1u64
+}
+
+test "e2e: state persistence round-trip" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+
+        // Save a snapshot
+        let history = Vec.with_capacity<WizardQA>(1)
+        history.push(WizardQA {
+            question: "What is the situation?",
+            answer: "It is rainy",
+            slot_name: "situation",
+        })
+        let rules = Vec.with_capacity<app.expert.Rule>(1)
+        let conds = Vec.with_capacity<app.expert.Literal>(1)
+        conds.push(app.expert.Literal { atom: "rainy", negated: false })
+        rules.push(app.expert.Rule {
+            name: "wet roads", conditions: move conds, conclusion: "wet_roads",
+        })
+        let facts = Vec.with_capacity<str>(2)
+        facts.push("rainy")
+        facts.push("wet_roads")
+        let filled = Vec.with_capacity<str>(1)
+        filled.push("situation")
+
+        let snapshot = StateSnapshot {
+            facts: move facts,
+            rules: move rules,
+            wizard_intent: "rules.assess",
+            wizard_filled_slots: move filled,
+            wizard_history: move history,
+            wizard_done: false,
+        }
+        api.put_state(snapshot)?
+
+        // Load it back
+        let loaded = api.get_state()?
+        assert loaded.facts.len() == 2u64
+        assert loaded.facts.contains("rainy")
+        assert loaded.rules.len() == 1u64
+        assert loaded.rules[0].name == "wet roads"
+        assert loaded.wizard_intent == "rules.assess"
+        assert loaded.wizard_filled_slots.len() == 1u64
+        assert loaded.wizard_history.len() == 1u64
+        assert loaded.wizard_history[0].answer == "It is rainy"
+        assert !loaded.wizard_done
+    }
+}
+
+// ── Test helpers ─────────────────────────────────────────────────────────────
+
+/// Clone a Vec<Rule> for test use.
+priv fn clone_rules(rules: Vec<app.expert.Rule>) -> Vec<app.expert.Rule> {
+    let out = Vec.with_capacity<app.expert.Rule>(rules.len())
+    for r in rules {
+        let conds = Vec.with_capacity<app.expert.Literal>(r.conditions.len())
+        for c in r.conditions {
+            conds.push(app.expert.Literal { atom: c.atom.clone(), negated: c.negated })
+        }
+        out.push(app.expert.Rule { name: r.name.clone(), conditions: move conds, conclusion: r.conclusion.clone() })
+    }
+    move out
+}
+
+/// Clone a Vec<str> for test use.
+priv fn clone_facts(facts: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(facts.len())
+    for f in facts { out.push(f.clone()) }
+    move out
+}
+
+test "e2e: wizard multi-turn state accumulation" {
+    // Simulate 3 turns of a wizard session, verifying facts accumulate
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+    umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
+
+    let rules = Vec.with_capacity<app.expert.Rule>(2)
+    rules.push(app.expert.Rule {
+        name: "wet roads", conditions: wet_conds, conclusion: "wet_roads",
+    })
+    rules.push(app.expert.Rule {
+        name: "umbrellas", conditions: umb_conds, conclusion: "umbrellas",
+    })
+
+    // Turn 1: initial facts
+    let facts1 = Vec.with_capacity<str>(1)
+    facts1.push("rainy")
+    let kb1 = app.expert.Knowledge { facts: move facts1, rules: clone_rules(rules) }
+    let (derived1, trace1) = app.expert.forward_chain_traced(move kb1)
+    assert derived1.facts.len() == 3u64  // rainy, wet_roads, umbrellas
+    assert trace1.len() == 2u64  // both rules fired
+
+    // Turn 2: user answers "yes" — added as fact, chaining reaches fixpoint (no new derivations)
+    let facts2 = clone_facts(derived1.facts)
+    facts2.push("yes")
+    let kb2 = app.expert.Knowledge { facts: move facts2, rules: clone_rules(rules) }
+    let (derived2, trace2) = app.expert.forward_chain_traced(move kb2)
+    assert derived2.facts.len() == 4u64  // previous 3 + "yes"
+    assert trace2.len() == 0u64  // fixpoint: no new rules fire
+
+    // Turn 3: user answers "carrying umbrella" — facts grow, still fixpoint
+    let facts3 = clone_facts(derived2.facts)
+    facts3.push("carrying umbrella")
+    let kb3 = app.expert.Knowledge { facts: move facts3, rules: clone_rules(rules) }
+    let (derived3, trace3) = app.expert.forward_chain_traced(move kb3)
+    assert derived3.facts.len() == 5u64
+    assert trace3.len() == 0u64  // still fixpoint
+}

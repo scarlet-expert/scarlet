@@ -40,7 +40,8 @@ This is a Blood package (`package.blood` + `.blood` files).
 - Mistral calls use `ClientTimeout.streaming()` (120s headers) and
   `max_tokens: 4096`.
 - Run: `blood run` → http://localhost:8080 (UI + API on one URL).
-- Tests: loopback tests in `main.blood` (`blood test`).
+- Tests: loopback + e2e tests in `main_tests.blood` (sibling `*_tests.blood`
+  file; run `blood test`).
 
 ## Rule engine (`expert.blood`)
 

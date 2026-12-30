@@ -1,8 +1,11 @@
 # Web UI (`web/`) — blood-web v4 island
 
 The current web UI: a blood-web **v4** island package (`package.blood` +
-`model.blood`/`reduce.blood`/`draw.blood`/`starter.blood`/`kit.blood`,
-namespaces `starter` and `starter.kit`). Declarative DOM views via `pkg/web`
+`model.blood`/`reduce.blood`/`actions.blood`/`draw.blood`/`starter.blood`/
+`kit.blood`, namespaces `starter` and `starter.kit`; `reduce.blood` holds the
+`on`/`on_mount`/`listen` reducer, `actions.blood` the side-effecting actions
+and engine-boundary conversions — files stay ≤ 800 lines per the upstream CI
+invariant). Declarative DOM views via `pkg/web`
 (`View<Msg>`, `App`/`on`/`listen`/`draw`, single `bw_call` export) — real
 selectable DOM text, no canvas. Zero user-written JS; the framework runtime
 (`blood-boot.min.js`, `blood-net.min.js`, `blood-tap.min.js`) is vendored into
