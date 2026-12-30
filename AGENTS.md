@@ -139,6 +139,14 @@ test "generate rule calls Mistral API" {
 
 ## Conventions
 
+- **Upstream is authoritative.** Changes from the anomaly org (blood compiler,
+  blood-web, first-party packages) define the intended direction: adapt Scarlet
+  to upstream rather than forking to preserve old APIs. Dependency pins (e.g.
+  the blood-web `rev` pin in `web/package.blood`) are temporary compatibility
+  holds until the upstream redesign is adopted — not a permanent fork. Follow
+  upstream migration guides (e.g. the toolchain's `share/migrations/UPGRADE.md`)
+  as the source of truth, and fork + PR upstream only for genuine defects found
+  in real usage, not for design disagreements.
 - The rule engine (`server/expert.blood`) is pure (no effects) and shared:
   `web/build.sh` and `native/build.sh` stage a fresh copy at build time;
   the single source of truth stays in `server/`.
