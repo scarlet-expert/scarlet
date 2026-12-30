@@ -1,0 +1,35 @@
+namespace app
+
+// The blood-web island (web/dist) is built separately by web/build.sh;
+// this server serves it so `blood run` delivers the full UI on one URL.
+// Relative to the app/ working directory.
+const STATIC_ROOT: str = "../web/dist"
+
+fn valid_static_name(file: str) -> bool {
+    file.len() > 0 && !file.contains("/") && !file.contains("..") && !file.starts_with(".")
+}
+
+fn static_content_type(file: str) -> str {
+    if file.ends_with(".html") { "text/html; charset=utf-8" }
+    else if file.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if file.ends_with(".css") { "text/css; charset=utf-8" }
+    else if file.ends_with(".wasm") { "application/wasm" }
+    else if file.ends_with(".svg") { "image/svg+xml" }
+    else if file.ends_with(".png") { "image/png" }
+    else if file.ends_with(".ico") { "image/x-icon" }
+    else if file.ends_with(".wgsl") { "text/plain; charset=utf-8" }
+    else if file.ends_with(".txt") { "text/plain; charset=utf-8" }
+    else { "application/octet-stream" }
+}
+
+fn read_static(root: str, file: str) -> http.Response needs { std.sys.Fs } fails { ProjectError } {
+    if !valid_static_name(file) { fail ProjectError.NotFound }
+    let path = "${root}/${file}"
+    if !(std.sys.Fs.exists(path) ?? false) { fail ProjectError.NotFound }
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    http.Response.bytes(200, bytes).with_content_type(static_content_type(file))
+}

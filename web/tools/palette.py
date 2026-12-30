@@ -62,7 +62,10 @@ TOKENS = [
     ("graph_unknown", "neutral", (0.80, 0.010), (0.45, 0.010)),
     ("graph_edge",   "neutral", (0.55, 0.010), (0.55, 0.010)),
     ("graph_node_stroke", "neutral", (0.30, 0.015), (0.15, 0.010)),
-    ("graph_node_text", "neutral", (1.00, 0.000), (0.95, 0.005)),
+    ("graph_fact_text", "neutral", (1.00, 0.000), (0.20, 0.015)),
+    ("graph_derived_text", "neutral", (1.00, 0.000), (0.20, 0.015)),
+    ("graph_derivable_text", "neutral", (0.20, 0.015), (0.20, 0.015)),
+    ("graph_unknown_text", "neutral", (0.20, 0.015), (0.95, 0.005)),
 ]
 
 

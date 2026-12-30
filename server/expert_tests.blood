@@ -239,7 +239,7 @@ test "property: prove_goal soundness — proved goals are derivable" {
         let names = atom_names()
         let goal_idx = t.uint_span(0u64, names.len() - 1u64)
         let goal = names[goal_idx].clone()
-        let proved = prove_goal(clone_kb(base), goal.clone())
+        let proved = prove_goal(clone_kb(base), goal)
         if !proved { return true }  // vacuously true
         // If proved, the goal must be in the forward-chained facts
         let derived = forward_chain(move base)

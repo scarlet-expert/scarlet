@@ -1,8 +1,9 @@
 # Server package — API + rule engine
 
-HTTP+SQLite JSON API (`main.blood`, namespace `app`) and the pure propositional
-rule engine (`expert.blood`, namespace `app.expert`). Project overview and quick
-commands: `../AGENTS.md`. Web UI: `../web/AGENTS.md`. Legacy pkg/ui: `../native/AGENTS.md`.
+HTTP+SQLite JSON API (`main.blood` + topic modules, namespace `app`) and the pure
+propositional rule engine (`expert.blood`, namespace `app.expert`). Project overview
+and quick commands: `../AGENTS.md`. Web UI: `../web/AGENTS.md`. Legacy pkg/ui:
+`../native/AGENTS.md`.
 
 This is a Blood package (`package.blood` + `.blood` files).
 
@@ -13,11 +14,21 @@ This is a Blood package (`package.blood` + `.blood` files).
 
 ## Workflow
 
-- Run `blood check` and `blood test` after edits; finish with `blood lint` and `blood build`.
+- Run `blood check` and `blood test` after edits; finish with `blood lint`,
+  `blood lint --dead`, and `blood build --opt z`.
 - Before writing reusable helpers: `blood pkg search <kw>` and `blood map --sig 'std.*<kw>*'`.
 - Upgrade everything (compiler + all package deps + verify): `../update.sh` (project root; `./update.sh` from there).
 
-## API server (`main.blood`)
+## API server
+
+| File | Responsibility |
+|---|---|
+| `main.blood` | `Projects` service routes, layer wrappers, schema startup, and `main` |
+| `model.blood` | Project and AI API models plus `ProjectError` |
+| `static.blood` | Static-file validation, content types, and loading |
+| `projects.blood` | SQLite project CRUD |
+| `state.blood` | `StateSnapshot` and `app_state` persistence |
+| `ai.blood` | Mistral wire types and rule, intent, chat, and wizard handlers |
 
 - Routes: `/` → 303 redirect to `/static/index.html`; `/static/{file}` serves
   `../web/dist` (`STATIC_ROOT`, relative to this directory); `/favicon.ico` → 204.
@@ -40,8 +51,9 @@ This is a Blood package (`package.blood` + `.blood` files).
 - Mistral calls use `ClientTimeout.streaming()` (120s headers) and
   `max_tokens: 4096`.
 - Run: `blood run` → http://localhost:8080 (UI + API on one URL).
-- Tests: loopback + e2e tests in `main_tests.blood` (sibling `*_tests.blood`
-  file; run `blood test`).
+- Tests: sibling topic files `projects_tests.blood`, `static_tests.blood`,
+  `state_tests.blood`, and `ai_tests.blood`; run all API and engine tests with
+  `blood test`.
 
 ## Rule engine (`expert.blood`)
 

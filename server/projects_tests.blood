@@ -1,0 +1,28 @@
+/// Tests for project persistence and the HTTP CRUD API.
+namespace app
+
+test "projects crud over loopback" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let made = api.create(Project.Draft { name: "website", status: "active", due: .None })?
+        assert made.name == "website"
+        assert api.get(made.id)? == made
+        assert api.list()?.len() == 1
+        let updated = api.update(made.id, Project.Draft { name: "website v2", status: "done", due: .Some("2026-01-31") })?
+        assert updated.status == "done"
+        assert updated.due == .Some("2026-01-31")
+        api.delete(made.id)?
+        assert api.list()?.len() == 0
+    }
+}

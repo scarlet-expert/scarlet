@@ -1,0 +1,136 @@
+namespace app
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Project {
+    pub id: u64,
+    pub name: str,
+    pub status: str,
+    pub due: Option<str>,
+}
+
+@derive(std.Json)
+struct Project.Draft {
+    name: str,
+    status: str,
+    due: Option<str>,
+}
+
+// ── AI rule generation ──────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct RuleGenRequest {
+    pub text: str,
+}
+
+@derive(std.Json)
+pub struct RuleGenResponse {
+    pub rule: Option<app.expert.Rule>,
+    pub error: Option<str>,
+}
+
+// ── Intent parsing (NLU) ────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct IntentDefinition {
+    pub name: str,
+    pub description: str,
+    pub slots: str,  // JSON schema string for the slots
+}
+
+@derive(std.Json)
+pub struct IntentParseRequest {
+    pub text: str,
+    pub schema: Option<Vec<IntentDefinition>>,
+}
+
+@derive(std.Json)
+pub struct IntentParseResponse {
+    pub intent: Option<str>,
+    pub slots: Option<std.json.Value>,
+    pub error: Option<str>,
+}
+
+// ── Conversational chat ─────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct ChatMessage {
+    pub role: str,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct ChatRequest {
+    pub messages: Vec<ChatMessage>,
+    pub facts: Vec<str>,
+    pub rules: Vec<app.expert.Rule>,
+}
+
+@derive(std.Json)
+pub struct ChatResponse {
+    pub message: str,
+    pub action: Option<std.json.Value>,
+    pub error: Option<str>,
+}
+
+// ── Wizard (dynamic questionnaire with progress) ────────────────────────────
+
+@derive(std.Json)
+pub struct WizardQuestion {
+    pub text: str,
+    pub slot_name: str,
+    pub question_type: str,
+    pub options: Vec<str>,
+}
+
+@derive(std.Json, Copy)
+pub struct WizardProgress {
+    pub current: u64,
+    pub total: u64,
+}
+
+@derive(std.Json)
+pub struct WizardQA {
+    pub question: str,
+    pub answer: str,
+    pub slot_name: str,
+}
+
+@derive(std.Json)
+pub struct WizardRequest {
+    pub intent: str,
+    pub filled_slots: Vec<str>,
+    pub slot_values: std.json.Value,
+    pub facts: Vec<str>,
+    pub rules: Vec<app.expert.Rule>,
+    pub history: Vec<WizardQA>,
+    pub answer: Option<str>,
+    pub total_slots: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct WizardResponse {
+    pub question: Option<WizardQuestion>,
+    pub progress: WizardProgress,
+    pub done: bool,
+    pub result: Option<std.json.Value>,
+    pub trace: Vec<app.expert.ChainStep>,
+    pub facts: Vec<str>,
+    pub filled_slots: Vec<str>,
+    pub history: Vec<WizardQA>,
+    pub error: Option<str>,
+}
+
+@derive(Copy)
+pub enum ProjectError {
+    NotFound,
+    Storage,
+}
+
+impl http.Status for ProjectError {
+    fn status(e: Self) -> u16 {
+        match e {
+            .NotFound => 404,
+            .Storage => 500,
+        }
+    }
+}

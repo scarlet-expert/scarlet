@@ -67,7 +67,34 @@ them rather than forking to preserve old APIs. blood-web is pre-alpha.
 - **Tests**: `blood test` in this directory — v4 `web.TestApp` harness
   (`TestApp.new(app(), ())`, `send`, `reply_text`/`reply_json`/`reply_error`,
   `tick` for timers, `render_html`, `fetches`/`pending_fetches`), no browser
-  needed. `starter_tests.blood` covers all journeys with simulated replies.
+  needed. On a clean checkout, run `cp ../server/expert.blood expert.blood`
+  before direct checks/tests/lint; `./build.sh` already stages it.
+  `starter_tests.blood` covers all journeys with simulated replies.
+- **Browser smoke**: after `./build.sh`, run `node tools/browser-smoke.cjs`
+  with `playwright` resolvable and Chromium installed. The script starts a
+  port-0, read-only server with empty `/projects` and `/state` GET fixtures;
+  it checks initial rendering, Projects/Rules navigation, successful initial
+  GETs, and console/page/request errors without touching a dev server or user
+  data. Install Playwright outside the checkout and set `NODE_PATH` when needed;
+  `SMOKE_CHROMIUM_EXECUTABLE` can select an existing local Chromium binary.
+  Set `SMOKE_ARTIFACT_DIR` to an external directory for failure screenshots
+  and JSON reports; no artifacts are written to the repository by default.
+- **Legend smoke**: local-only verification; after `./build.sh`, run
+  `node tools/legend-smoke.cjs` with external Playwright. It checks demo
+  legend geometry against a port-0 mock. `LEGEND_ARTIFACT_DIR` optionally
+  names an external report/screenshot directory.
+- **Contrast smoke**: local-only; after `./build.sh`, run
+  `node tools/contrast-smoke.cjs` with external Playwright. It checks both
+  themes, WCAG ratios, and SVG label fit. `CONTRAST_ARTIFACT_DIR` optionally
+  names an external report/screenshot directory.
+- **Dead-code reachability**: `./tools/lint-dead.sh` declares the four shared
+  engine entry APIs used by other packages (`forward_chain_traced`,
+  `prove_goal`, `golden_fixture`, and `golden_fixture_retracted`) with Blood's
+  targeted `--entry` option. This is the local verification baseline, not a
+  suppression. Bare
+  `blood lint --dead` still reports seven web-local shared-engine definitions;
+  changing that default needs production callers or allowed manifest-level
+  configuration, not API removal or a broad allow rule.
 - The `bw_call` export in `starter.blood` is the island host contract
   (`web.host.dispatch(app(), …)`); the host page is `host/index.html` with
   `data-bw-island`/`data-bw-src`/`data-bw-props`/`data-bw-feat` attributes and
@@ -86,20 +113,14 @@ them rather than forking to preserve old APIs. blood-web is pre-alpha.
   `localStorage["bw:data-theme"]` (`Tap.DocAttr { name: "data-theme",
   value:, remember: true }` on the header Light/Dark buttons; zero WASM).
   The no-FOUC init script in `host/index.html` reads that key.
-- **Palette**: `tools/palette.py` generates `host/palette.css` from a
-  **triadic color-theory scheme** in OKLCH, anchored on **scarlet (hue 25)
-  with warm-linen neutrals (hue 70)**. Hues: +120 = 145 success green
-  (complementary), +240 = 265 info violet-blue (triad), -10 = 15 danger
-  crimson (cooler/darker red, distinguished from scarlet by temperature and
-  lightness), +40 = 65 warning amber (analogous), +45 = 70 warm linen
-  neutrals. Graph-specific tokens: `--graph-fact` (violet-blue),
-  `--graph-derived` (green), `--graph-derivable` (amber), `--graph-unknown`
-  (warm gray), `--graph-edge`, `--graph-node-stroke`, `--graph-node-text`.
-  Re-theme by editing `BASE_HUE`/`TOKENS` in the generator; `build.sh`
-  regenerates and copies it. Note: `on_accent` is white in light mode but
-  dark scarlet-black in dark mode — bright dark-mode accents need a dark
-  foreground for contrast. `app.css` contains only shape/type tokens plus
-  `var()` color references.
+- **Palette**: `tools/palette.py` generates `host/palette.css` from scarlet
+  (hue 25), triadic semantic hues, and warm neutrals (hue 70). Graph fills:
+  `--graph-fact`, `--graph-derived`, `--graph-derivable`, `--graph-unknown`;
+  text: `--graph-fact-text`, `--graph-derived-text`,
+  `--graph-derivable-text`, `--graph-unknown-text`; also `--graph-edge` and
+  `--graph-node-stroke`. Edit `BASE_HUE`/`TOKENS` and rebuild. `on_accent`
+  is white in light mode and dark scarlet-black in dark mode. `app.css`
+  contains shape/type tokens and `var()` color references.
 - **Rule graph**: the v4 runtime has no SVG-namespace element op, so
   `draw.blood` builds the graph as trusted SVG markup and injects it with
   `v.html(web.Html.trusted(…))` (the HTML parser creates proper SVG elements).

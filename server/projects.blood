@@ -1,0 +1,53 @@
+namespace app
+
+priv fn list_projects() -> Vec<Project> needs { sql.Db, std.Log } fails { ProjectError } {
+    std.Log.debug("list projects")
+    try {
+        sql"SELECT id, name, status, due FROM projects ORDER BY id".query_as<Project>()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+}
+
+priv fn get_project(id: u64) -> Project needs { sql.Db } fails { ProjectError } {
+    let found = try {
+        sql"SELECT id, name, status, due FROM projects WHERE id = $id".query_opt<Project>()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    found ?? fail ProjectError.NotFound
+}
+
+priv fn create_project(draft: Project.Draft) -> Project needs { sql.Db, std.Log } fails { ProjectError } {
+    std.Log.info("create project", [std.log.Field.Str("name", draft.name.clone())])
+    let name = draft.name.clone()
+    let status = draft.status.clone()
+    let due = draft.due.clone()
+    try {
+        sql"INSERT INTO projects(name, status, due) VALUES($name, $status, $due) RETURNING id, name, status, due".returning_one<Project>()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+}
+
+priv fn update_project(id: u64, draft: Project.Draft) -> Project needs { sql.Db } fails { ProjectError } {
+    let name = draft.name.clone()
+    let status = draft.status.clone()
+    let due = draft.due.clone()
+    let updated = try {
+        sql"UPDATE projects SET name = $name, status = $status, due = $due WHERE id = $id RETURNING id, name, status, due".returning_opt<Project>()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    updated ?? fail ProjectError.NotFound
+}
+
+priv fn delete_project(id: u64) -> () needs { sql.Db, std.Log } fails { ProjectError } {
+    std.Log.info("delete project", [std.log.Field.Uint("id", id)])
+    let changed = try {
+        sql"DELETE FROM projects WHERE id = $id".exec()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    if changed == 0 { fail ProjectError.NotFound }
+}

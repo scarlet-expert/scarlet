@@ -71,12 +71,21 @@ priv fn nav_item(s: State, mut v: web.View<Msg>, screen: Screen, label: str) {
     v.button("nav-${label}", label, .Go(screen), class: cls)
 }
 
+/// Text for a labeled field row, grouped so adjacent strings cannot be transposed.
+@derive(Copy)
+priv struct FieldText {
+    key: view str,
+    label: view str,
+    value: view str,
+    placeholder: view str,
+}
+
 /// A labeled field row: visible label span + bare v4 input (flexes via CSS).
-priv fn labeled_field(key: str, label: str, value: str, placeholder: str, mut v: web.View<Msg>, send: (move str) -> Msg) {
-    let row_key = "row-${key}"
+priv fn labeled_field(text: FieldText, mut v: web.View<Msg>, send: (move str) -> Msg) {
+    let row_key = "row-${text.key}"
     v.div(key: row_key, class: "field") { v =>
-        v.span(class: "field-label") { v => v.text(label) }
-        v.field(key, label, value, name: key, placeholder: placeholder) { move val => send(move val) }
+        v.span(class: "field-label") { v => v.text(text.label) }
+        v.field(text.key, text.label, text.value, name: text.key, placeholder: text.placeholder) { move val => send(move val) }
     }
 }
 
@@ -85,9 +94,9 @@ priv fn labeled_field(key: str, label: str, value: str, placeholder: str, mut v:
 priv fn draw_projects(s: State, mut v: web.View<Msg>) {
     v.h1(class: "page-title") { v => v.text("Projects") }
     v.div(class: "card") { v =>
-        labeled_field("draft-name", "Name", s.draft_name, "Project name", mut v, { move val => .DraftName(move val) })
-        labeled_field("draft-status", "Status", s.draft_status, "active / paused / done", mut v, { move val => .DraftStatus(move val) })
-        labeled_field("draft-due", "Due", s.draft_due, "YYYY-MM-DD (optional)", mut v, { move val => .DraftDue(move val) })
+        labeled_field(FieldText { key: "draft-name", label: "Name", value: s.draft_name, placeholder: "Project name" }, mut v, { move val => .DraftName(move val) })
+        labeled_field(FieldText { key: "draft-status", label: "Status", value: s.draft_status, placeholder: "active / paused / done" }, mut v, { move val => .DraftStatus(move val) })
+        labeled_field(FieldText { key: "draft-due", label: "Due", value: s.draft_due, placeholder: "YYYY-MM-DD (optional)" }, mut v, { move val => .DraftDue(move val) })
         v.div(class: "actions") { v =>
             v.button("save", if s.editing != 0u64 { "Save changes" } else { "Add project" }, .Save, class: "btn primary")
             if s.editing != 0u64 {
@@ -114,7 +123,7 @@ priv fn draw_project_row(s: State, i: u64, mut v: web.View<Msg>) {
     let id = p.id
     let name = p.name.clone()
     let status = p.status.clone()
-    let tone = starter.kit.status_tone(p.status.clone())
+    let tone = starter.kit.status_tone(p.status)
     let due = p.due.clone() ?? "—"
     let editing = s.editing == id
     let confirming = s.confirm_project_delete == id
@@ -149,7 +158,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
     // Rule builder (the If row is always present: init seeds one draft).
     v.h2(class: "section-title") { v => v.text(if s.editing_rule.is_some() { "Edit rule" } else { "Build a rule" }) }
     v.div(class: "card") { v =>
-        labeled_field("rule-name", "Name", s.rule_name, "e.g. umbrellas needed", mut v, { move val => .RuleName(move val) })
+        labeled_field(FieldText { key: "rule-name", label: "Name", value: s.rule_name, placeholder: "e.g. umbrellas needed" }, mut v, { move val => .RuleName(move val) })
         for i in 0..s.conditions.len() {
             let c = s.conditions[i]
             let atom = c.atom.clone()
@@ -169,7 +178,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
         v.div(class: "actions") { v =>
             v.button("add-condition", "+ Add condition", .AddCondition, class: "btn secondary small")
         }
-        labeled_field("conclusion", "Then", s.conclusion, "conclusion, e.g. umbrellas", mut v, { move val => .Conclusion(move val) })
+        labeled_field(FieldText { key: "conclusion", label: "Then", value: s.conclusion, placeholder: "conclusion, e.g. umbrellas" }, mut v, { move val => .Conclusion(move val) })
         v.div(class: "actions") { v =>
             v.button("add-rule", if s.editing_rule.is_some() { "Update rule" } else { "Add rule" }, .AddRule, class: "btn primary")
             if s.editing_rule.is_some() {
@@ -187,7 +196,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
     if s.sandbox_expanded {
         v.div(class: "card") { v =>
             v.p(class: "muted") { v => v.text("Adds these facts to your current facts (comma-separated) and re-runs chaining. Saved state is not changed.") }
-            labeled_field("sandbox-input", "Facts", s.sandbox_input, "e.g. rainy, sunny, windy", mut v, { move val => .SandboxInput(move val) })
+            labeled_field(FieldText { key: "sandbox-input", label: "Facts", value: s.sandbox_input, placeholder: "e.g. rainy, sunny, windy" }, mut v, { move val => .SandboxInput(move val) })
             v.div(class: "actions") { v =>
                 v.button("sandbox-run", "Run", .SandboxRun, class: "btn secondary small")
             }
@@ -220,7 +229,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
         }
     }
     if s.rules.len() > 0u64 {
-        labeled_field("rule-search", "Search", s.rule_search, "Search rules by name or text...", mut v, { move val => .RuleSearch(move val) })
+        labeled_field(FieldText { key: "rule-search", label: "Search", value: s.rule_search, placeholder: "Search rules by name or text..." }, mut v, { move val => .RuleSearch(move val) })
     }
     if s.rules.len() == 0u64 {
         v.p(class: "muted") { v => v.text("No rules yet. Build one above, add the example rules, or load the demo.") }
@@ -259,7 +268,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
             }
         }
     }
-    labeled_field("fact-input", "Fact", s.fact_input, "assert a fact, e.g. rainy", mut v, { move val => .FactInput(move val) })
+    labeled_field(FieldText { key: "fact-input", label: "Fact", value: s.fact_input, placeholder: "assert a fact, e.g. rainy" }, mut v, { move val => .FactInput(move val) })
     v.div(class: "actions") { v =>
         v.button("assert-fact", "Assert", .AssertFact, class: "btn secondary small")
     }
@@ -286,7 +295,7 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
         }
         v.p(class: "muted") { v => v.text("Badge colors match the graph: blue = asserted fact, green = derived by chaining.") }
     }
-    labeled_field("goal-input", "Goal", s.goal, "goal to prove, e.g. umbrellas", mut v, { move val => .GoalInput(move val) })
+    labeled_field(FieldText { key: "goal-input", label: "Goal", value: s.goal, placeholder: "goal to prove, e.g. umbrellas" }, mut v, { move val => .GoalInput(move val) })
     v.div(class: "actions") { v =>
         v.button("prove-goal", "Prove", .ProveGoal, class: "btn secondary small")
     }
@@ -338,15 +347,23 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
     if s.rules.len() > 0u64 || s.facts.len() > 0u64 {
         v.h2(class: "section-title") { v => v.text("Rule graph") }
         v.html(web.Html.trusted(graph_svg(s)))
-        v.div(class: "inline") { v =>
-            v.span(class: "badge status-done") { v => v.text("fact") }
-            v.text(" asserted  ")
-            v.span(class: "badge status-active") { v => v.text("derived") }
-            v.text(" derived  ")
-            v.span(class: "legend-dot derivable") { _ => }
-            v.text(" derivable  ")
-            v.span(class: "badge") { v => v.text("unknown") }
-            v.text(" unknown origin")
+        v.div(class: "graph-legend") { v =>
+            v.span(class: "legend-item") { v =>
+                v.span(class: "legend-dot fact") { _ => }
+                v.span(class: "legend-label") { v => v.text("asserted") }
+            }
+            v.span(class: "legend-item") { v =>
+                v.span(class: "legend-dot derived") { _ => }
+                v.span(class: "legend-label") { v => v.text("derived") }
+            }
+            v.span(class: "legend-item") { v =>
+                v.span(class: "legend-dot derivable") { _ => }
+                v.span(class: "legend-label") { v => v.text("derivable") }
+            }
+            v.span(class: "legend-item") { v =>
+                v.span(class: "legend-dot unknown") { _ => }
+                v.span(class: "legend-label") { v => v.text("unknown origin") }
+            }
         }
     }
 }
@@ -406,7 +423,7 @@ priv fn draw_wizard(s: State, mut v: web.View<Msg>) {
             // Text questions use a field; choice/dropdown types get option
             // buttons (payload msgs) — simpler and keyboard-friendly.
             if qtype == "text" {
-                labeled_field("wizard-answer", "Answer", s.wizard_input, "Your answer...", mut v, { move val => .WizardInput(move val) })
+                labeled_field(FieldText { key: "wizard-answer", label: "Answer", value: s.wizard_input, placeholder: "Your answer..." }, mut v, { move val => .WizardInput(move val) })
             } else {
                 v.div(class: "field") { v =>
                     v.span(class: "field-label") { v => v.text("Answer") }
@@ -448,9 +465,9 @@ priv fn draw_wizard(s: State, mut v: web.View<Msg>) {
             }
         } else {
             v.p(class: "muted") { v => v.text("Start a guided interview. The system will ask questions based on the ruleset.") }
-            labeled_field("wizard-intent", "Intent", s.wizard_intent, "e.g. Should I take an umbrella?", mut v, { move val => .WizardIntentInput(move val) })
+            labeled_field(FieldText { key: "wizard-intent", label: "Intent", value: s.wizard_intent, placeholder: "e.g. Should I take an umbrella?" }, mut v, { move val => .WizardIntentInput(move val) })
             let slots_value = "${s.wizard_total_slots}"
-            labeled_field("wizard-slots", "Total steps", slots_value, "e.g. 3", mut v, { move val => .WizardTotalSlots(move val) })
+            labeled_field(FieldText { key: "wizard-slots", label: "Total steps", value: slots_value, placeholder: "e.g. 3" }, mut v, { move val => .WizardTotalSlots(move val) })
             v.div(class: "actions") { v =>
                 v.button("wizard-start", if s.wizard_pending { "Starting..." } else { "Start interview" }, .WizardStart, class: "btn primary")
             }
@@ -478,7 +495,7 @@ priv fn draw_assistant(s: State, mut v: web.View<Msg>) {
         } else {
             v.p(class: "muted") { v => v.text("Try: 'create a rule if it's rainy then take an umbrella' or 'show me active projects'") }
         }
-        labeled_field("chat-input", "Message", s.chat_input, "Type a message...", mut v, { move val => .ChatInput(move val) })
+        labeled_field(FieldText { key: "chat-input", label: "Message", value: s.chat_input, placeholder: "Type a message..." }, mut v, { move val => .ChatInput(move val) })
         v.div(class: "actions") { v =>
             v.button("chat-send", if s.chat_pending { "Sending..." } else { "Send" }, .ChatSend, class: "btn primary")
         }
@@ -551,7 +568,7 @@ priv fn warning_label(kind: str) -> str {
 priv fn rule_matches(rule: Rule, term: str) -> bool {
     if term.len() == 0u64 { return true }
     let t = term.lower()
-    rule.name.lower().contains(t) || rule_text(rule.clone()).lower().contains(t)
+    rule.name.lower().contains(t) || rule_text(rule).lower().contains(t)
 }
 
 /// Generate indentation string for proof tree depth.
@@ -618,11 +635,11 @@ priv fn graph_svg(s: State) -> str {
     // Edges first (behind nodes), arrowheads for direction, dashed for negation.
     for i in 0..s.rules.len() {
         let r = s.rules[i]
-        let conc_idx = atom_index(atoms, r.conclusion.clone())
+        let conc_idx = atom_index(atoms, r.conclusion)
         let (x2, y2) = node_pos(conc_idx, atoms.len(), cx, cy, radius)
         for j in 0..r.conditions.len() {
             let c = r.conditions[j]
-            let cond_idx = atom_index(atoms, c.atom.clone())
+            let cond_idx = atom_index(atoms, c.atom)
             let (x1, y1) = node_pos(cond_idx, atoms.len(), cx, cy, radius)
             let stroke = if c.negated { "var(--danger)" } else { "var(--graph-edge)" }
             let dash = if c.negated { " stroke-dasharray=\"4 2\"" } else { "" }
@@ -646,10 +663,11 @@ priv fn graph_svg(s: State) -> str {
             }
         }
         let fill = if is_fact { "var(--graph-fact)" } else if is_derived { "var(--graph-derived)" } else if is_derivable { "var(--graph-derivable)" } else { "var(--graph-unknown)" }
+        let text_fill = if is_fact { "var(--graph-fact-text)" } else if is_derived { "var(--graph-derived-text)" } else if is_derivable { "var(--graph-derivable-text)" } else { "var(--graph-unknown-text)" }
         let tooltip = if is_fact { "Asserted fact" } else if is_derived { "Derived by forward chaining" } else if is_derivable { "Derived by: ${std.text.join(producer_names, ", ")}" } else { "Unknown origin — only appears as a condition" }
-        let label = esc(atom.clone())
+        let label = esc(atom)
         let tip = esc(tooltip)
-        svg.push("<g><circle cx=\"${x}\" cy=\"${y}\" r=\"${r}\" fill=\"${fill}\" stroke=\"var(--graph-node-stroke)\" stroke-width=\"1\"/><text x=\"${x}\" y=\"${y + 4.0}\" text-anchor=\"middle\" font-size=\"10\" fill=\"var(--graph-node-text)\">${label}</text><title>${tip}</title></g>")
+        svg.push("<g><circle cx=\"${x}\" cy=\"${y}\" r=\"${r}\" fill=\"${fill}\" stroke=\"var(--graph-node-stroke)\" stroke-width=\"1\"/><text x=\"${x}\" y=\"${y + 4.0}\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"600\" fill=\"${text_fill}\">${label}</text><title>${tip}</title></g>")
     }
     svg.push("</svg>")
     move svg

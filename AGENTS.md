@@ -9,7 +9,7 @@ API (`/state`, `/projects`); the v4 runtime has no storage commands.
 
 | Folder | What it is | Details |
 |---|---|---|
-| `server/` | Blood package: HTTP+SQLite JSON API (`main.blood`) + pure rule engine (`expert.blood`, namespace `app.expert`) | `server/AGENTS.md` |
+| `server/` | Blood package: HTTP+SQLite JSON API (`main.blood` + topic modules) + pure rule engine (`expert.blood`, namespace `app.expert`) | `server/AGENTS.md` |
 | `web/` | Current web UI: blood-web island (declarative DOM, selectable text) | `web/AGENTS.md` |
 | `native/` | Legacy pkg/ui Wasm app (native desktop option) | `native/AGENTS.md` |
 | `update.sh` | Upgrades everything: Blood compiler + all package deps + verify | — |
@@ -73,13 +73,17 @@ cd web && ./dev.sh
 # Build the web island (then serve dist/ with any static server)
 cd web && ./build.sh
 
-# Tests
+# Tests (stage the generated engine before direct web checks on a clean checkout)
 cd server && blood test            # API tests; engine: blood test expert.blood
+cp server/expert.blood web/expert.blood
 cd web && blood test               # island reducer + view-render tests
 
 # Upgrade all dependencies (compiler + packages + verify)
 ./update.sh
 ```
+
+`web/build.sh` already stages the engine; the explicit copy is only needed
+before direct web checks/tests on a clean checkout.
 
 ## Testing loop — required for every change
 
@@ -103,7 +107,8 @@ suite (idempotence, monotonicity, chaining soundness, golden fixture).
 ### Mocking HTTP clients
 
 Use `http.Client.Stub(...)` inside a test's `provide { ... }` block — see the
-loopback tests in `server/main_tests.blood`.
+loopback tests in `server/projects_tests.blood`, `server/state_tests.blood`,
+and `server/static_tests.blood`.
 
 ## Conventions
 

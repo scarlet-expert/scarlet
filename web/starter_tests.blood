@@ -170,6 +170,45 @@ test "demo load replaces state from the fixture" {
     assert html.contains("Rain wets the ground")
     assert html.contains("Demo loaded: 3 rules, 2 facts")
     assert html.contains("Facts (2)")
+    assert std.text.count(html, "<div class=\"graph-legend\">") == 1u64
+    let opening = std.text.split_once(html, "<div class=\"graph-legend\">")?
+    let closing = std.text.split_once(opening.after, "</div>")?
+    let legend = closing.before
+    assert std.text.count(legend, "class=\"legend-item\"") == 4u64
+    assert std.text.count(legend, "class=\"legend-dot fact\"") == 1u64
+    assert std.text.count(legend, "class=\"legend-dot derived\"") == 1u64
+    assert std.text.count(legend, "class=\"legend-dot derivable\"") == 1u64
+    assert std.text.count(legend, "class=\"legend-dot unknown\"") == 1u64
+    assert std.text.count(legend, "class=\"legend-label\"") == 4u64
+    assert legend.contains("asserted")
+    assert legend.contains("derived")
+    assert legend.contains("derivable")
+    assert legend.contains("unknown origin")
+    assert std.text.count(legend, "class=\"badge") == 0u64
+}
+
+test "graph labels use category text colors and strong fonts" {
+    let t = web.TestApp.new(app(), ())?
+    boot(mut t, "[]")
+    t.send(.Go(.Rules))
+    t.send(.LoadDemo)
+    match find_req(t, "/fixture/golden") {
+        .Some(fid) => { t.reply_text(fid, 200u16, FIXTURE) },
+        .None => {},
+    }
+    t.send(.RuleName("Mystery rule"))
+    t.send(.CondInput(0u64, "mystery"))
+    t.send(.Conclusion("mystery_result"))
+    t.send(.AddRule)
+    t.send(.RunForward)
+    let html = t.render_html()
+    assert html.contains("var(--graph-fact-text)")
+    assert html.contains("var(--graph-derived-text)")
+    assert html.contains("var(--graph-derivable-text)")
+    assert html.contains("var(--graph-unknown-text)")
+    assert html.contains("var(--graph-node-text)") == false
+    assert html.contains("font-size=\"11\"")
+    assert html.contains("font-weight=\"600\"")
 }
 
 test "rule builder adds a rule and validation updates" {

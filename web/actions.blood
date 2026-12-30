@@ -45,7 +45,7 @@ fn from_engine_warning(w: app.expert.ValidationWarning) -> Warning {
 }
 
 fn refresh_validation(mut s: State) {
-    let warnings = app.expert.validate_rules(to_engine_rules(s.rules), s.facts.clone())
+    let warnings = app.expert.validate_rules(to_engine_rules(s.rules), s.facts)
     let mirrored: Vec<Warning> = []
     for i in 0..warnings.len() {
         mirrored.push(from_engine_warning(warnings[i]))
@@ -121,7 +121,7 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg
             }
             if goal.len() > 0u64 {
                 let kb = to_engine_kb(s)
-                let (result, trace) = app.expert.prove_goal_traced(kb, goal.clone())
+                let (result, trace) = app.expert.prove_goal_traced(kb, goal)
                 let trace_len = trace.len()
                 let result_msg = if result {
                     "✓ Proved: '${goal}' (${trace_len} proof steps — see Rules screen for path)."
@@ -154,12 +154,12 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg
                     if conditions.is_array() {
                         let arr_len = conditions.len()
                         for i in 0..arr_len {
-                            if conditions.at_view(i) is .Some(c) {
-                                let atom = match c.get_view("atom") {
+                            if conditions.at_view(i) is .Some(condition) {
+                                let atom = match condition.get_view("atom") {
                                     .Some(v) => v.as_str() ?? "",
                                     .None => "",
                                 }
-                                let negated = match c.get_view("negated") {
+                                let negated = match condition.get_view("negated") {
                                     .Some(v) => v.as_bool() ?? false,
                                     .None => false,
                                 }
@@ -205,12 +205,12 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg
                                 if conditions.is_array() {
                                     let clen = conditions.len()
                                     for j in 0..clen {
-                                        if conditions.at_view(j) is .Some(c) {
-                                            let atom = match c.get_view("atom") {
+                                        if conditions.at_view(j) is .Some(condition) {
+                                            let atom = match condition.get_view("atom") {
                                                 .Some(v) => v.as_str() ?? "",
                                                 .None => "",
                                             }
-                                            let negated = match c.get_view("negated") {
+                                            let negated = match condition.get_view("negated") {
                                                 .Some(v) => v.as_bool() ?? false,
                                                 .None => false,
                                             }

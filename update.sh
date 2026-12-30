@@ -25,7 +25,7 @@ echo "== verify: server =="
 (cd server && blood check && blood test)
 
 echo "== verify: web =="
-(cd web && blood check && blood test)
+(cd web && cp ../server/expert.blood expert.blood && blood check && blood test)
 
 echo "== rebuild web island =="
 ./web/build.sh

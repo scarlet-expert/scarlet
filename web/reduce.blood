@@ -50,8 +50,8 @@ fn decode_snapshot(text: str) -> Option<StateSnapshot> {
 fn push_undo(mut s: State) {
     s.undo_stack.push(build_snapshot(s))
     s.redo_stack = []
-    while s.undo_stack.len() > 50u64 {
-        let _ = s.undo_stack.remove(0u64) ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
+    if s.undo_stack.len() > 50u64 {
+        s.undo_stack.drop_front(s.undo_stack.len() - 50u64)
     }
 }
 
@@ -329,9 +329,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .AddRule => {
             let conds: Vec<Lite> = []
             for i in 0..s.conditions.len() {
-                let c = s.conditions[i]
-                if !c.atom.trim().is_empty() {
-                    conds.push(Lite { atom: c.atom.clone(), negated: c.negated })
+                let condition = s.conditions[i]
+                if !condition.atom.trim().is_empty() {
+                    conds.push(Lite { atom: condition.atom.clone(), negated: condition.negated })
                 }
             }
             if conds.len() == 0u64 {
@@ -360,8 +360,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 s.conclusion = r.conclusion.clone()
                 let drafts: Vec<ConditionDraft> = []
                 for j in 0..r.conditions.len() {
-                    let c = r.conditions[j]
-                    drafts.push(ConditionDraft { atom: c.atom.clone(), negated: c.negated })
+                    let condition = r.conditions[j]
+                    drafts.push(ConditionDraft { atom: condition.atom.clone(), negated: condition.negated })
                 }
                 if drafts.len() == 0u64 { drafts.push(ConditionDraft { atom: "", negated: false }) }
                 s.conditions = move drafts

@@ -164,9 +164,9 @@ fn prove_traced(kb: Knowledge, goal: str, visiting: Vec<str>, depth: u64, mut tr
 fn conditions_provable(kb: Knowledge, conditions: Vec<Literal>, visiting: Vec<str>) -> bool {
     for c in conditions {
         let ok = if c.negated {
-            !prove(kb, c.atom.clone(), visiting)
+            !prove(kb, c.atom, visiting)
         } else {
-            prove(kb, c.atom.clone(), visiting)
+            prove(kb, c.atom, visiting)
         }
         if !ok { return false }
     }
@@ -177,9 +177,9 @@ fn conditions_provable(kb: Knowledge, conditions: Vec<Literal>, visiting: Vec<st
 fn conditions_provable_traced(kb: Knowledge, conditions: Vec<Literal>, visiting: Vec<str>, depth: u64, mut trace: Vec<ProofStep>) -> bool {
     for c in conditions {
         let ok = if c.negated {
-            !prove_traced(kb, c.atom.clone(), visiting, depth, mut trace)
+            !prove_traced(kb, c.atom, visiting, depth, mut trace)
         } else {
-            prove_traced(kb, c.atom.clone(), visiting, depth, mut trace)
+            prove_traced(kb, c.atom, visiting, depth, mut trace)
         }
         if !ok { return false }
     }
@@ -234,7 +234,7 @@ pub fn validate_rules(rules: Vec<Rule>, facts: Vec<str>) -> Vec<ValidationWarnin
 
     // Check 2: Circular dependencies (A → B → A)
     for r in rules {
-        if depends_on(rules, r.conclusion.clone(), r.conclusion.clone(), Vec.new<str>(), 0u64) {
+        if depends_on(rules, r.conclusion, r.conclusion, Vec.new<str>(), 0u64) {
             warnings.push(ValidationWarning {
                 kind: "circular",
                 rule_name: r.name.clone(),
@@ -283,7 +283,7 @@ priv fn depends_on(rules: Vec<Rule>, source: str, target: str, visiting: Vec<str
         if r.conclusion == source {
             for c in r.conditions {
                 if c.atom == target { return true }
-                if depends_on(rules, c.atom.clone(), target, next, depth + 1u64) { return true }
+                if depends_on(rules, c.atom, target, next, depth + 1u64) { return true }
             }
         }
     }
