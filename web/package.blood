@@ -1,0 +1,14 @@
+/// Scarlet: SaaS starter app UI as a blood-web island.
+/// Declarative DOM views (selectable text), zero-import wasm32, no user-written JS.
+/// The expert engine is staged in from ../server/expert.blood by build.sh (pure shared code).
+Package {
+    name: "starter"
+    src: "."
+    entry: "starter.root"
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", branch: "dev", path: "pkg/web" }, caps: [] }
+    ]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

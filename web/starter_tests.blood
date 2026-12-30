@@ -1,0 +1,133 @@
+/// Reducer and view tests for the island. No browser needed:
+/// drive `on` directly and render the view to HTML.
+namespace starter
+
+priv fn send(mut s: State, msg: Msg, value: str) {
+    let cmds = web.Cmds.new<Msg>()
+    let _ = on(mut s, msg, web.Event.text(web.EVENT_CLICK, value), mut cmds)
+}
+
+priv fn html(s: State) -> str {
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    v.render_html(.Static)
+}
+
+test "project create, edit, delete" {
+    let s = State.empty()
+    send(mut s, .DraftName, "Website redo")
+    send(mut s, .DraftStatus, "active")
+    send(mut s, .DraftDue, "2026-01-31")
+    send(mut s, .Save, "")
+    assert s.projects.len() == 1u64
+    assert s.projects[0].name == "Website redo"
+    assert s.draft_name == ""
+
+    send(mut s, .Edit(1u64), "")
+    assert s.editing == 1u64
+    send(mut s, .DraftName, "Website relaunch")
+    send(mut s, .Save, "")
+    assert s.projects[0].name == "Website relaunch"
+    assert s.editing == 0u64
+
+    send(mut s, .Delete(1u64), "")
+    assert s.projects.len() == 0u64
+}
+
+test "save rejects an empty name" {
+    let s = State.empty()
+    send(mut s, .Save, "")
+    assert s.projects.len() == 0u64
+}
+
+test "rules: example, forward chaining, backward proof" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    assert s.rules.len() == 2u64
+    send(mut s, .FactInput, "rainy")
+    send(mut s, .AssertFact, "")
+    send(mut s, .RunForward, "")
+    assert s.derived.contains("wet_roads")
+    assert s.derived.contains("umbrellas")
+
+    send(mut s, .GoalInput, "umbrellas")
+    send(mut s, .ProveGoal, "")
+    assert s.proof == "Proved"
+    send(mut s, .GoalInput, "snow_days")
+    send(mut s, .ProveGoal, "")
+    assert s.proof == "Not proved"
+}
+
+test "custom rule with negated condition" {
+    let s = State.empty()
+    send(mut s, .RuleName, "dry day")
+    send(mut s, .AddCondition, "")
+    send(mut s, .CondInput(0u64), "rainy")
+    send(mut s, .ToggleCondNot(0u64), "")
+    send(mut s, .Conclusion, "dry_day")
+    send(mut s, .AddRule, "")
+    assert s.rules.len() == 1u64
+    send(mut s, .RunForward, "")
+    assert s.derived.contains("dry_day")
+}
+
+test "rule editing updates in place" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    assert s.rules.len() == 2u64
+    // Edit the first rule
+    send(mut s, .EditRule(0u64), "")
+    assert s.editing_rule.is_some()
+    assert s.rule_name == "wet roads"
+    // Change the conclusion
+    send(mut s, .Conclusion, "slippery_roads")
+    send(mut s, .AddRule, "")
+    assert s.rules.len() == 2u64
+    assert s.rules[0].conclusion == "slippery_roads"
+    assert s.editing_rule.is_none()
+}
+
+test "rule deletion removes from list" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    assert s.rules.len() == 2u64
+    send(mut s, .DeleteRule(0u64), "")
+    assert s.rules.len() == 1u64
+    assert s.rules[0].name == "umbrellas"
+}
+
+test "proof trace shows backward chaining steps" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    send(mut s, .GoalInput, "umbrellas")
+    send(mut s, .ProveGoal, "")
+    assert s.proof == "Proved"
+    assert s.proof_trace.len() > 0u64
+    // First step should be trying to prove the goal
+    assert s.proof_trace[0].goal == "umbrellas"
+}
+
+test "view renders the shell and each screen" {
+    let s = State.empty()
+    let projects_html = html(s)
+    assert projects_html.contains("Scarlet")
+    assert projects_html.contains("Projects")
+    assert projects_html.contains("data-bw-theme")
+    assert projects_html.contains("btn primary")
+
+    send(mut s, .Go(.Rules), "")
+    let rules_html = html(s)
+    assert rules_html.contains("Rules — Admin Console")
+
+    send(mut s, .Go(.Wizard), "")
+    let wizard_html = html(s)
+    assert wizard_html.contains("Guided Wizard")
+
+    send(mut s, .Go(.Assistant), "")
+    let assistant_html = html(s)
+    assert assistant_html.contains("Assistant")
+
+    send(mut s, .Go(.Settings), "")
+    let settings_html = html(s)
+    assert settings_html.contains("Settings")
+}

@@ -1,0 +1,315 @@
+/// State and types for the Scarlet island.
+/// Pure data only: the island keeps everything in memory and resets on reload.
+namespace starter
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Projects,
+    Rules,
+    Wizard,
+    Assistant,
+    Settings,
+}
+
+@derive(Eq, Show)
+pub struct Project {
+    pub id: u64
+    pub name: str
+    pub status: str
+    pub due: str
+}
+
+/// Tags for async effects (fetch responses etc.), mapped via EffectTable.
+@derive(Copy, Eq, Show)
+pub enum EffectTag {
+    AiGenerate,
+    Chat,
+    Wizard,
+    StateLoad,
+    StateSave,
+    FixtureLoad,
+}
+
+/// A question-answer pair in the wizard history.
+@derive(Eq, Show, std.Json)
+pub struct WizardQA {
+    pub question: str
+    pub answer: str
+    pub slot_name: str
+}
+
+/// A question in the wizard.
+@derive(Eq, Show, std.Json)
+pub struct WizardQuestion {
+    pub text: str
+    pub slot_name: str
+    pub question_type: str
+    pub options: Vec<str>
+}
+
+/// Progress through the wizard.
+@derive(Copy, Eq, Show, std.Json)
+pub struct WizardProgress {
+    pub current: u64
+    pub total: u64
+}
+
+/// Snapshot for state persistence and undo/redo.
+@derive(Eq, Show, std.Json)
+pub struct StateSnapshot {
+    pub facts: Vec<str>
+    pub rules: Vec<app.expert.Rule>
+    pub wizard_intent: str
+    pub wizard_filled_slots: Vec<str>
+    pub wizard_history: Vec<WizardQA>
+    pub wizard_done: bool
+}
+
+/// A message in the conversation.
+@derive(Eq, Show)
+pub struct ChatMessage {
+    pub role: str,  // "user" or "assistant"
+    pub content: str,
+}
+
+/// A condition being drafted in the rule builder.
+@derive(Eq, Show)
+pub struct ConditionDraft {
+    pub atom: str
+    pub negated: bool
+}
+
+/// One message per user intent. Text inputs arrive via `web.Event.value`,
+/// so payload-carrying messages are only needed for ids and screens.
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Go(Screen)
+    DraftName
+    DraftStatus
+    DraftDue
+    Save
+    Edit(u64)
+    Delete(u64)
+    CancelEdit
+    FactInput
+    AssertFact
+    RuleName
+    CondInput(u64)
+    ToggleCondNot(u64)
+    AddCondition
+    RemoveCondition(u64)
+    Conclusion
+    AddRule
+    EditRule(u64)
+    DeleteRule(u64)
+    CancelRuleEdit
+    RunForward
+    GoalInput
+    ProveGoal
+    LoadExample
+    AiInput
+    AiGenerate
+    AiResponseReceived
+    ChatInput
+    ChatSend
+    ChatResponseReceived
+    WizardStart
+    WizardIntentInput
+    WizardTotalSlots
+    WizardInput
+    WizardSubmit
+    WizardResponseReceived
+    StateLoadResponse
+    ExportState
+    ImportState
+    ImportText
+    Undo
+    Redo
+    ToggleValidation
+    RuleSearch
+    SandboxInput
+    SandboxRun
+    ToggleSandbox
+    WizardBack
+    DismissToast
+    BatchImportText
+    BatchImportRun
+    LoadGoldenFixture
+    FixtureLoaded
+}
+
+pub struct State {
+    pub screen: Screen
+    pub projects: Vec<Project>
+    pub next_id: u64
+    pub draft_name: str
+    pub draft_status: str
+    pub draft_due: str
+    /// Project id being edited, or 0 when the form creates a new project.
+    pub editing: u64
+    pub facts: Vec<str>
+    pub rules: Vec<app.expert.Rule>
+    /// Facts after the last forward-chaining run (includes asserted facts).
+    pub derived: Vec<str>
+    pub rule_name: str
+    pub conditions: Vec<ConditionDraft>
+    pub conclusion: str
+    /// Index of rule being edited, or None when creating a new rule.
+    pub editing_rule: Option<u64>
+    pub fact_input: str
+    pub goal: str
+    /// "Proved" / "Not proved" after the last proof attempt, else "".
+    pub proof: str
+    /// Proof trace from the last backward chaining run.
+    pub proof_trace: Vec<app.expert.ProofStep>
+    /// Natural language input for AI rule generation.
+    pub ai_input: str
+    /// True while waiting for the /rules/generate response.
+    pub ai_generating: bool
+    /// Error message from AI generation, else "".
+    pub ai_error: str
+    /// Raw response body from the last /rules/generate fetch.
+    pub ai_response_body: str
+    /// Effect table mapping req_ids to tags for async responses.
+    pub effects: web.EffectTable<EffectTag>
+    /// Conversation history for the chat interface.
+    pub chat_messages: Vec<ChatMessage>
+    /// Current chat input text.
+    pub chat_input: str
+    /// True while waiting for a chat response.
+    pub chat_pending: bool
+    /// Raw response body from the last chat fetch.
+    pub chat_response_body: str
+    /// Current wizard question, if any.
+    pub wizard_question: Option<WizardQuestion>
+    /// Wizard progress (current/total).
+    pub wizard_progress: WizardProgress
+    /// True when the wizard is complete.
+    pub wizard_done: bool
+    /// User's answer to the current wizard question.
+    pub wizard_input: str
+    /// True while waiting for a wizard response.
+    pub wizard_pending: bool
+    /// Raw response body from the last wizard fetch.
+    pub wizard_response_body: str
+    /// Filled slot names in the wizard.
+    pub wizard_filled_slots: Vec<str>
+    /// Current wizard intent.
+    pub wizard_intent: str
+    /// Total slots for the wizard (progress denominator).
+    pub wizard_total_slots: u64
+    /// Chaining trace from the last wizard turn.
+    pub wizard_trace: Vec<app.expert.ChainStep>
+/// Q&A history in the wizard.
+    pub wizard_history: Vec<WizardQA>
+    /// Raw response body from state load fetch.
+    pub state_load_body: str
+    /// True once initial state has been loaded.
+    pub state_loaded: bool
+    /// Undo history stack (snapshots of rules+facts).
+    pub undo_stack: Vec<StateSnapshot>
+    /// Redo history stack.
+    pub redo_stack: Vec<StateSnapshot>
+    /// Import textarea content.
+    pub import_text: str
+    /// Batch import textarea content (multiple rules in plain English).
+    pub batch_import_text: str
+    /// Whether batch import is in progress.
+    pub batch_import_pending: bool
+    /// Rule validation warnings (computed after rule changes).
+    pub validation_warnings: Vec<app.expert.ValidationWarning>
+    /// Whether the validation panel is expanded.
+    pub validation_expanded: bool
+    /// Search filter for rules list.
+    pub rule_search: str
+    /// Sandbox facts input (hypothetical, doesn't affect real state).
+    pub sandbox_input: str
+    /// Sandbox results (derived facts from hypothetical input).
+    pub sandbox_results: Vec<str>
+    /// Whether the sandbox panel is expanded.
+    pub sandbox_expanded: bool
+    /// Toast notification message (empty = no toast).
+    pub toast: str
+    /// Toast kind: "success", "error", "info".
+    pub toast_kind: str
+    /// Raw response body from fixture load fetch.
+    pub fixture_body: str
+}
+
+pub fn State.empty() -> State {
+    State {
+        screen: .Projects,
+        projects: [],
+        next_id: 1u64,
+        draft_name: "",
+        draft_status: "active",
+        draft_due: "",
+        editing: 0u64,
+        facts: [],
+        rules: [],
+        derived: [],
+        rule_name: "",
+        conditions: [],
+        conclusion: "",
+        editing_rule: .None,
+        fact_input: "",
+        goal: "",
+        proof: "",
+        proof_trace: [],
+        ai_input: "",
+        ai_generating: false,
+        ai_error: "",
+        ai_response_body: "",
+        effects: web.EffectTable.new(),
+        chat_messages: [],
+        chat_input: "",
+        chat_pending: false,
+        chat_response_body: "",
+        wizard_question: .None,
+        wizard_progress: WizardProgress { current: 0u64, total: 0u64 },
+        wizard_done: false,
+        wizard_input: "",
+        wizard_pending: false,
+        wizard_response_body: "",
+        wizard_filled_slots: [],
+        wizard_intent: "",
+        wizard_total_slots: 3u64,
+        wizard_trace: [],
+        wizard_history: [],
+        state_load_body: "",
+        state_loaded: false,
+        undo_stack: [],
+        redo_stack: [],
+        import_text: "",
+        batch_import_text: "",
+        batch_import_pending: false,
+        validation_warnings: [],
+        validation_expanded: false,
+        rule_search: "",
+        sandbox_input: "",
+        sandbox_results: [],
+        sandbox_expanded: false,
+        toast: "",
+        toast_kind: "info",
+        fixture_body: "",
+    }
+}
+
+pub fn reset_draft(mut s: State) {
+    s.draft_name = ""
+    s.draft_status = "active"
+    s.draft_due = ""
+    s.editing = 0u64
+}
+
+/// Plain-language rendering of a rule, for the non-technical rules list.
+pub fn rule_text(r: app.expert.Rule) -> str {
+    let conds = Vec.with_capacity<str>(r.conditions.len())
+    for c in r.conditions {
+        let atom = c.atom.clone()
+        let text = if c.negated { "not ${atom}" } else { atom }
+        conds.push(text)
+    }
+    let cond_text = std.text.join(conds, " and ")
+    "if ${cond_text} then ${r.conclusion.clone()}"
+}

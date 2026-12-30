@@ -1,0 +1,372 @@
+/// Scarlet: projects CRUD plus a business-rule expert system.
+/// pkg/ui web preview (Wasm, zero imports). App shell: header, sidebar, content.
+/// Self-contained: all state lives in the Wasm model and resets on reload.
+namespace preview
+
+struct Project {
+    id: u64,
+    name: str,
+    status: str,
+    due: str,
+}
+
+@derive(Copy, Eq, Show)
+enum Screen {
+    Projects,
+    Rules,
+    Settings,
+}
+
+struct Model {
+    projects: Vec<Project> = []
+    next_id: u64 = 1
+    draft_name: str = ""
+    draft_status: str = "active"
+    draft_due: str = ""
+    editing: u64 = 0
+    screen: Screen = .Projects
+    facts: Vec<str> = []
+    rules: Vec<app.expert.Rule> = []
+    derived: Vec<str> = []
+    rule_name: str = ""
+    cond1: str = ""
+    cond1_not: bool = false
+    cond2: str = ""
+    cond2_not: bool = false
+    conclusion: str = ""
+    fact_input: str = ""
+    goal: str = ""
+    proof: str = ""
+}
+
+@derive(Eq, Show)
+enum Msg {
+    SetName(str)
+    SetStatus(str)
+    SetDue(str)
+    Save
+    Edit(u64)
+    Delete(u64)
+    CancelEdit
+    Navigate(Screen)
+    SetFactInput(str)
+    AssertFact
+    SetRuleName(str)
+    SetCond1(str)
+    ToggleCond1Not
+    SetCond2(str)
+    ToggleCond2Not
+    SetConclusion(str)
+    AddRule
+    RunForward
+    SetGoal(str)
+    ProveGoal
+    LoadExample
+}
+
+fn reset_draft(mut s: Model) {
+    s.draft_name = ""
+    s.draft_status = "active"
+    s.draft_due = ""
+    s.editing = 0
+}
+
+fn nav_button(active: bool) -> ui.kit.ButtonStyle {
+    ui.kit.ButtonStyle {
+        kind: if active { .Primary } else { .Secondary },
+        fill: true,
+        radius: 8.0,
+    }
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    let header_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(16.0, 0.0) })
+    let sidebar_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0) })
+    let content_st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let nav_label = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(56.0), style: header_st, align: .Center }) { mut v =>
+            v.text("app-title", "Scarlet", title)
+            v.space()
+            v.text("header-meta", "pkg/ui · Wasm", muted)
+        }
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            v.col("sidebar", ui.Box { w: .Fixed(200.0), h: .Fill, style: sidebar_st, gap: 8.0 }) { mut v =>
+                v.text_box("nav-label", "MENU", .Fill, .Fixed(16.0), nav_label)
+                ui.kit.button(mut v, "nav-projects", "Projects", nav_button(s.screen == .Projects), .Dark, .Navigate(.Projects))
+                ui.kit.button(mut v, "nav-rules", "Rules", nav_button(s.screen == .Rules), .Dark, .Navigate(.Rules))
+                ui.kit.button(mut v, "nav-settings", "Settings", nav_button(s.screen == .Settings), .Dark, .Navigate(.Settings))
+            }
+            v.col("content", ui.Box { h: .Fill, style: content_st, gap: 16.0 }) { mut v =>
+                match s.screen {
+                    .Projects => draw_projects(s, mut v)
+                    .Rules => draw_rules(s, mut v)
+                    .Settings => draw_settings(s, mut v)
+                }
+            }
+        }
+    }
+}
+
+fn draw_projects(s: Model, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let fld = v.style(ui.Style { radius: 8.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border) })
+    let plain = v.style(ui.Style {})
+    let small = ui.kit.ButtonStyle { size: .Md, radius: 6.0 }
+    let danger = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 6.0 }
+    v.text("title", "Projects", title)
+    v.col("form", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("name-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("name-label", "Name", .Fixed(56.0), .Fixed(20.0), muted)
+            v.field("f-name", "Project name", s.draft_name.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetName(move text))
+        }
+        v.row("status-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("status-label", "Status", .Fixed(56.0), .Fixed(20.0), muted)
+            v.field("f-status", "active / paused / done", s.draft_status.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetStatus(move text))
+        }
+        v.row("due-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("due-label", "Due", .Fixed(56.0), .Fixed(20.0), muted)
+            v.field("f-due", "YYYY-MM-DD (optional)", s.draft_due.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetDue(move text))
+        }
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            let saving = s.editing != 0
+            let label = if saving { "Save changes" } else { "Add project" }
+            let primary = ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 10.0, fill: true, disabled: s.draft_name.len() == 0 }
+            ui.kit.button(mut v, "save", label, primary, .Dark, .Save)
+            if saving {
+                ui.kit.button(mut v, "cancel", "Cancel", small, .Dark, .CancelEdit)
+            }
+        }
+    }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        if s.projects.len() == 0 {
+            v.text_box("empty", "No projects yet. Add one above.", .Fill, .Fixed(20.0), muted)
+        }
+        for i in 0..s.projects.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
+                v.text("p-name", s.projects[i].name.clone(), plain)
+                v.text("p-status", s.projects[i].status.clone(), muted)
+                v.space()
+                if s.projects[i].due.len() > 0 {
+                    v.text_box("p-due", s.projects[i].due.clone(), .Fixed(100.0), .Fixed(20.0), muted)
+                }
+                ui.kit.button(mut v, "edit", "Edit", small, .Dark, .Edit(s.projects[i].id))
+                ui.kit.button(mut v, "delete", "Delete", danger, .Dark, .Delete(s.projects[i].id))
+            }
+        }
+    }
+}
+
+/// Plain-language rendering of a rule, for the non-technical rules list.
+fn rule_text(r: app.expert.Rule) -> str {
+    let conds = Vec.with_capacity<str>(r.conditions.len())
+    for c in r.conditions {
+        let atom = c.atom.clone()
+        let text = if c.negated { "not ${atom}" } else { atom }
+        conds.push(text)
+    }
+    let cond_text = std.text.join(conds, " and ")
+    "${r.name.clone()}: if ${cond_text} then ${r.conclusion.clone()}"
+}
+
+fn draw_rules(s: Model, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let section = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let plain = v.style(ui.Style {})
+    let fld = v.style(ui.Style { radius: 8.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border) })
+    let small = ui.kit.ButtonStyle { size: .Md, radius: 6.0 }
+    v.scroll("rules-scroll", ui.Box { h: .Fill }) { mut v =>
+        v.col("rules-body", ui.Box { gap: 10.0 }) { mut v =>
+            v.text("rules-title", "Business Rules", title)
+            v.text_box("rules-intro", "Build rules in plain language. No code needed. Load the example to see how it works.", .Fill, .Fixed(20.0), muted)
+            ui.kit.button(mut v, "load-example", "Load example rules", small, .Dark, .LoadExample)
+
+            v.text("your-rules", "Your rules", section)
+            if s.rules.len() == 0 {
+                v.text_box("no-rules", "No rules yet. Build one below or load the example.", .Fill, .Fixed(20.0), muted)
+            }
+            for i in 0..s.rules.len() {
+                v.text_box("rule-${i}", rule_text(s.rules[i]), .Fill, .Fixed(20.0), plain)
+            }
+
+            v.text("builder-title", "New rule", section)
+            v.row("rn-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("rn-label", "Name", .Fixed(56.0), .Fixed(20.0), muted)
+                v.field("f-rule-name", "e.g. umbrellas needed", s.rule_name.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetRuleName(move text))
+            }
+            v.row("c1-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("c1-label", "If", .Fixed(56.0), .Fixed(20.0), muted)
+                v.field("f-cond1", "condition, e.g. rainy", s.cond1.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetCond1(move text))
+                ui.kit.switch(mut v, "c1-not", "not", s.cond1_not, .ToggleCond1Not, .Dark)
+            }
+            v.row("c2-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("c2-label", "and", .Fixed(56.0), .Fixed(20.0), muted)
+                v.field("f-cond2", "optional second condition", s.cond2.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetCond2(move text))
+                ui.kit.switch(mut v, "c2-not", "not", s.cond2_not, .ToggleCond2Not, .Dark)
+            }
+            v.row("then-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("then-label", "Then", .Fixed(56.0), .Fixed(20.0), muted)
+                v.field("f-conclusion", "conclusion, e.g. umbrellas", s.conclusion.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetConclusion(move text))
+            }
+            let can_add = s.rule_name.len() > 0 && s.cond1.len() > 0 && s.conclusion.len() > 0
+            let add_style = ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, disabled: !can_add }
+            ui.kit.button(mut v, "add-rule", "Add rule", add_style, .Dark, .AddRule)
+
+            v.text("facts-title", "Facts (things known to be true)", section)
+            for i in 0..s.facts.len() {
+                v.text_box("fact-${i}", s.facts[i].clone(), .Fill, .Fixed(20.0), plain)
+            }
+            v.row("fact-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("f-fact", "assert a fact, e.g. rainy", s.fact_input.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetFactInput(move text))
+                ui.kit.button(mut v, "assert-fact", "Assert", small, .Dark, .AssertFact)
+            }
+
+            v.text("try-title", "Try the engine", section)
+            ui.kit.button(mut v, "run-forward", "Run forward chaining", small, .Dark, .RunForward)
+            for i in 0..s.derived.len() {
+                v.text_box("derived-${i}", s.derived[i].clone(), .Fill, .Fixed(20.0), plain)
+            }
+            v.row("goal-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("f-goal", "goal to prove, e.g. umbrellas", s.goal.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: fld }, |move text| .SetGoal(move text))
+                ui.kit.button(mut v, "prove-goal", "Prove", small, .Dark, .ProveGoal)
+            }
+            if s.proof.len() > 0 {
+                v.text_box("proof", s.proof.clone(), .Fill, .Fixed(20.0), muted)
+            }
+        }
+    }
+}
+
+fn draw_settings(s: Model, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.text("settings-title", "Settings", title)
+    v.text_box("settings-note", "App preferences live here.", .Fill, .Fixed(20.0), muted)
+    v.text_box("settings-count", "${s.projects.len()} project(s) stored in this session.", .Fill, .Fixed(20.0), muted)
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SetName(text) => s.draft_name = text.clone()
+        .SetStatus(text) => s.draft_status = text.clone()
+        .SetDue(text) => s.draft_due = text.clone()
+        .Save => {
+            if s.editing == 0 {
+                s.projects.push(Project {
+                    id: s.next_id,
+                    name: s.draft_name.clone(),
+                    status: s.draft_status.clone(),
+                    due: s.draft_due.clone(),
+                })
+                s.next_id += 1
+            } else {
+                let editing = s.editing
+                let replaced = Vec.with_capacity<Project>(s.projects.len())
+                for p in s.projects {
+                    if p.id == editing {
+                        replaced.push(Project {
+                            id: p.id,
+                            name: s.draft_name.clone(),
+                            status: s.draft_status.clone(),
+                            due: s.draft_due.clone(),
+                        })
+                    } else {
+                        replaced.push(p.clone())
+                    }
+                }
+                s.projects = move replaced
+            }
+            reset_draft(mut s)
+        }
+        .Edit(id) => {
+            for i in 0..s.projects.len() {
+                if s.projects[i].id == id {
+                    s.draft_name = s.projects[i].name.clone()
+                    s.draft_status = s.projects[i].status.clone()
+                    s.draft_due = s.projects[i].due.clone()
+                    s.editing = id
+                }
+            }
+        }
+        .Delete(id) => {
+            let kept = Vec.with_capacity<Project>(s.projects.len())
+            for p in s.projects {
+                if p.id != id { kept.push(p.clone()) }
+            }
+            s.projects = move kept
+            if s.editing == id { reset_draft(mut s) }
+        }
+        .CancelEdit => reset_draft(mut s)
+        .Navigate(screen) => s.screen = screen
+        .SetFactInput(text) => s.fact_input = text.clone()
+        .AssertFact => {
+            if s.fact_input.len() > 0 && !s.facts.contains(s.fact_input.clone()) {
+                s.facts.push(s.fact_input.clone())
+            }
+            s.fact_input = ""
+        }
+        .SetRuleName(text) => s.rule_name = text.clone()
+        .SetCond1(text) => s.cond1 = text.clone()
+        .ToggleCond1Not => s.cond1_not = !s.cond1_not
+        .SetCond2(text) => s.cond2 = text.clone()
+        .ToggleCond2Not => s.cond2_not = !s.cond2_not
+        .SetConclusion(text) => s.conclusion = text.clone()
+        .AddRule => {
+            let conditions = Vec.with_capacity<app.expert.Literal>(2)
+            if s.cond1.len() > 0 {
+                conditions.push(app.expert.Literal { atom: s.cond1.clone(), negated: s.cond1_not })
+            }
+            if s.cond2.len() > 0 {
+                conditions.push(app.expert.Literal { atom: s.cond2.clone(), negated: s.cond2_not })
+            }
+            s.rules.push(app.expert.Rule {
+                name: s.rule_name.clone(),
+                conditions: conditions,
+                conclusion: s.conclusion.clone(),
+            })
+            s.rule_name = ""
+            s.cond1 = ""
+            s.cond1_not = false
+            s.cond2 = ""
+            s.cond2_not = false
+            s.conclusion = ""
+        }
+        .RunForward => {
+            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let result = app.expert.forward_chain(move kb)
+            s.derived = result.facts
+        }
+        .SetGoal(text) => s.goal = text.clone()
+        .ProveGoal => {
+            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            s.proof = if app.expert.prove_goal(kb, s.goal.clone()) { "Proved" } else { "Not proved" }
+        }
+        .LoadExample => {
+            s.facts.push("rainy".clone())
+            let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+            wet_conds.push(app.expert.Literal { atom: "rainy".clone(), negated: false })
+            s.rules.push(app.expert.Rule {
+                name: "wet roads".clone(),
+                conditions: wet_conds,
+                conclusion: "wet_roads".clone(),
+            })
+            let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+            umb_conds.push(app.expert.Literal { atom: "wet_roads".clone(), negated: false })
+            s.rules.push(app.expert.Rule {
+                name: "umbrellas".clone(),
+                conditions: umb_conds,
+                conclusion: "umbrellas".clone(),
+            })
+        }
+    }
+    cmds
+}

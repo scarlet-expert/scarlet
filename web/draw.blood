@@ -1,0 +1,841 @@
+/// Pure DOM view: app shell (header, sidebar, content) plus screens.
+/// Model: Rules=admin (build/manage/test), Wizard=runtime (guided interview),
+/// Assistant=supplementary chat.
+namespace starter
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("shell")
+        // Toast notification (fixed position, top-right)
+        if s.toast.len() > 0u64 {
+            v.div { v =>
+                v.class("toast toast-${s.toast_kind}")
+                v.on_click(.DismissToast)
+                v.text(s.toast.clone())
+            }
+        }
+        draw_header(mut v)
+        v.div { v =>
+            v.class("body")
+            draw_sidebar(s, mut v)
+            v.main_el { v =>
+                v.class("content")
+                match s.screen {
+                    .Projects => draw_projects(s, mut v),
+                    .Rules => draw_rules(s, mut v),
+                    .Wizard => draw_wizard(s, mut v),
+                    .Assistant => draw_assistant(s, mut v),
+                    .Settings => draw_settings(s, mut v),
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_header(mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class("header")
+        v.div { v =>
+            v.class("header-brand")
+            v.img("logo-header.svg", "Scarlet logo") { v =>
+                v.class("header-logo")
+            }
+            v.span { v =>
+                v.class("app-title")
+                v.text("Scarlet")
+            }
+        }
+        v.div { v =>
+            v.class("header-actions")
+            v.span { v =>
+                v.class("header-meta")
+                v.text("blood-web island · expert system")
+            }
+            v.button { v =>
+                v.class("theme-toggle")
+                v.type_attr("button")
+                v.client_theme_toggle()
+                v.text("Theme")
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(s: State, mut v: web.View<Msg>) {
+    v.nav { v =>
+        v.class("sidebar")
+        starter.kit.nav_button(mut v, s.screen == .Projects, .Go(.Projects), "Projects")
+        starter.kit.nav_button(mut v, s.screen == .Rules, .Go(.Rules), "Rules")
+        starter.kit.nav_button(mut v, s.screen == .Wizard, .Go(.Wizard), "Wizard")
+        starter.kit.nav_button(mut v, s.screen == .Assistant, .Go(.Assistant), "Assistant")
+        starter.kit.nav_button(mut v, s.screen == .Settings, .Go(.Settings), "Settings")
+    }
+}
+
+// ── Projects ─────────────────────────────────────────────────────────────────
+
+priv fn draw_projects(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Projects") }
+    starter.kit.card(mut v, { v =>
+        starter.kit.text_field(mut v, "Name", "Project name", s.draft_name, .DraftName)
+        starter.kit.text_field(mut v, "Status", "active / paused / done", s.draft_status, .DraftStatus)
+        starter.kit.text_field(mut v, "Due", "YYYY-MM-DD (optional)", s.draft_due, .DraftDue)
+        v.div { v =>
+            v.class("actions")
+            let saving = s.editing != 0u64
+            starter.kit.button(mut v, .Save, if saving { "Save changes" } else { "Add project" }, .Primary)
+            if saving {
+                starter.kit.button(mut v, .CancelEdit, "Cancel", .Secondary)
+            }
+        }
+    })
+    if s.projects.len() == 0u64 {
+        v.p { v =>
+            v.class("muted")
+            v.text("No projects yet. Add one above.")
+        }
+    } else {
+        v.ul { v =>
+            v.class("rows")
+            for i in 0..s.projects.len() {
+                draw_project_row(s, i, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_project_row(s: State, i: u64, mut v: web.View<Msg>) {
+    let p = s.projects[i]
+    v.li { v =>
+        v.key("p-${p.id}")
+        v.span { v =>
+            v.class("p-name")
+            v.text(p.name)
+        }
+        starter.kit.badge(mut v, p.status, status_tone(p.status))
+        if p.due.len() > 0u64 {
+            v.span { v =>
+                v.class("p-due muted")
+                v.text(p.due)
+            }
+        }
+        starter.kit.small_button(mut v, .Edit(p.id), "Edit", .Secondary)
+        starter.kit.small_button(mut v, .Delete(p.id), "Delete", .Danger)
+    }
+}
+
+priv fn status_tone(status: str) -> str {
+    if status == "active" { "status-active" }
+    else if status == "paused" { "status-paused" }
+    else if status == "done" { "status-done" }
+    else { "" }
+}
+
+/// Generate indentation string for proof tree depth.
+priv fn indentation(depth: u64) -> str {
+    let s = ""
+    for _ in 0..depth {
+        s.push("  ")
+    }
+    s
+}
+
+// ── Rules (admin console) ────────────────────────────────────────────────────
+// Knowledge engineers: build rules, manage facts, test the engine, view traces.
+
+priv fn draw_rules(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Rules — Admin Console") }
+    v.p { v =>
+        v.class("muted")
+        v.text("Build and manage business rules. Test the engine. View chaining traces.")
+    }
+    v.div { v =>
+        v.class("actions")
+        starter.kit.button(mut v, .LoadExample, "Load example rules", .Secondary)
+        starter.kit.button(mut v, .LoadGoldenFixture, "Load golden fixture", .Secondary)
+    }
+
+    // ── Rule builder (direct form) ──
+    starter.kit.section_title(mut v, "Build a rule")
+    starter.kit.card(mut v, { v =>
+        starter.kit.text_field(mut v, "Name", "e.g. umbrellas needed", s.rule_name, .RuleName)
+        
+        // Dynamic condition list
+        for i in 0..s.conditions.len() {
+            let c = s.conditions[i]
+            v.div { v =>
+                v.class("field")
+                v.span { v =>
+                    v.class("field-label")
+                    v.text(if i == 0u64 { "If" } else { "and" })
+                }
+                v.input { v =>
+                    v.placeholder("condition, e.g. rainy")
+                    v.prop_str("value", c.atom.clone())
+                    v.on_input(.CondInput(i))
+                }
+                starter.kit.checkbox(mut v, "not", c.negated, .ToggleCondNot(i))
+                starter.kit.small_button(mut v, .RemoveCondition(i), "×", .Danger)
+            }
+        }
+        v.div { v =>
+            v.class("actions")
+            starter.kit.small_button(mut v, .AddCondition, "+ Add condition", .Secondary)
+        }
+        
+        starter.kit.text_field(mut v, "Then", "conclusion, e.g. umbrellas", s.conclusion, .Conclusion)
+        v.div { v =>
+            v.class("actions")
+            let is_editing = s.editing_rule.is_some()
+            let btn_label = if is_editing { "Update rule" } else { "Add rule" }
+            starter.kit.button(mut v, .AddRule, btn_label, .Primary)
+            if is_editing {
+                starter.kit.button(mut v, .CancelRuleEdit, "Cancel", .Secondary)
+            }
+        }
+    })
+
+    // ── Rule testing sandbox (collapsible) ──
+    v.div { v =>
+        v.class("inline")
+        v.style_attr("cursor: pointer; margin: 8px 0;")
+        v.on_click(.ToggleSandbox)
+        v.text(if s.sandbox_expanded { "▼ Test sandbox" } else { "▶ Test sandbox" })
+    }
+    if s.sandbox_expanded {
+        starter.kit.card(mut v, { v =>
+            v.p { v =>
+                v.class("muted")
+                v.text("Test hypothetical facts without affecting real state. Comma-separated.")
+            }
+            v.div { v =>
+                v.class("inline")
+                v.input { v =>
+                    v.placeholder("e.g. rainy, sunny, windy")
+                    v.prop_str("value", s.sandbox_input)
+                    v.on_input(.SandboxInput)
+                }
+                starter.kit.small_button(mut v, .SandboxRun, "Run", .Secondary)
+            }
+            if s.sandbox_results.len() > 0u64 {
+                v.p { v =>
+                    v.class("muted")
+                    v.text("Derived:")
+                }
+                v.ul { v =>
+                    v.class("rows")
+                    for i in 0..s.sandbox_results.len() {
+                        v.li { v =>
+                            v.key("sb-$i")
+                            starter.kit.badge(mut v, s.sandbox_results[i], "")
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    // ── Rules list ──
+    starter.kit.section_title(mut v, "Rules (${s.rules.len()})")
+    // Search filter
+    if s.rules.len() > 3u64 {
+        v.div { v =>
+            v.class("field")
+            v.input { v =>
+                v.placeholder("Search rules...")
+                v.prop_str("value", s.rule_search)
+                v.on_input(.RuleSearch)
+            }
+        }
+    }
+    if s.rules.len() == 0u64 {
+        v.p { v =>
+                v.class("muted")
+                v.text("No rules yet. Build one above or load the example.")
+            }
+    } else {
+        v.ul { v =>
+            v.class("rows")
+            for i in 0..s.rules.len() {
+                let rule_str = rule_text(s.rules[i])
+                // Filter by search term (case-insensitive substring)
+                if s.rule_search.len() > 0u64 {
+                    if !rule_str.lower().contains(s.rule_search.lower()) { continue }
+                }
+                v.li { v =>
+                    v.key("r-$i")
+                    v.text(rule_str)
+                    starter.kit.small_button(mut v, .EditRule(i), "Edit", .Secondary)
+                    starter.kit.small_button(mut v, .DeleteRule(i), "Delete", .Danger)
+                }
+            }
+        }
+    }
+
+    // ── Facts ──
+    starter.kit.section_title(mut v, "Facts (${s.facts.len()})")
+    if s.facts.len() > 0u64 {
+        v.ul { v =>
+            v.class("rows")
+            for i in 0..s.facts.len() {
+                v.li { v =>
+                    v.key("f-$i")
+                    v.text(s.facts[i])
+                }
+            }
+        }
+    }
+    v.div { v =>
+        v.class("inline")
+        v.input { v =>
+            v.placeholder("assert a fact, e.g. rainy")
+            v.prop_str("value", s.fact_input)
+            v.on_input(.FactInput)
+        }
+        starter.kit.small_button(mut v, .AssertFact, "Assert", .Secondary)
+    }
+
+    // ── Engine testing ──
+    starter.kit.section_title(mut v, "Test the engine")
+    starter.kit.button(mut v, .RunForward, "Run forward chaining", .Secondary)
+    if s.derived.len() > 0u64 {
+        v.ul { v =>
+            v.class("rows")
+            for i in 0..s.derived.len() {
+                v.li { v =>
+                    v.key("d-$i")
+                    starter.kit.badge(mut v, s.derived[i], "")
+                }
+            }
+        }
+    }
+    v.div { v =>
+        v.class("inline")
+        v.input { v =>
+            v.placeholder("goal to prove, e.g. umbrellas")
+            v.prop_str("value", s.goal)
+            v.on_input(.GoalInput)
+        }
+        starter.kit.small_button(mut v, .ProveGoal, "Prove", .Secondary)
+    }
+    if s.proof.len() > 0u64 {
+        v.p { v =>
+            v.class(if s.proof == "Proved" { "proof success" } else { "proof" })
+            v.text(s.proof)
+        }
+        // Proof path visualization
+        if s.proof_trace.len() > 0u64 {
+            starter.kit.section_title(mut v, "Proof path")
+            v.ul { v =>
+                v.class("rows")
+                for i in 0..s.proof_trace.len() {
+                    let step = s.proof_trace[i]
+                    v.li { v =>
+                        v.key("p-$i")
+                        let indent = indentation(step.depth)
+                        let icon = match step.result {
+                            "fact" => "[fact]",
+                            "rule" => "[rule]",
+                            "cycle" => "[cycle]",
+                            _ => "[fail]",
+                        }
+                        v.text("${indent}${icon} ${step.detail}")
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Chaining trace (from last wizard turn) ──
+    if s.wizard_trace.len() > 0u64 {
+        starter.kit.section_title(mut v, "Chaining trace (last wizard turn)")
+        v.ul { v =>
+            v.class("rows")
+            for i in 0..s.wizard_trace.len() {
+                let step = s.wizard_trace[i]
+                v.li { v =>
+                    v.key("t-$i")
+                    starter.kit.badge(mut v, step.kind, if step.kind == "fire" { "status-active" } else { "" })
+                    v.text(" ${step.detail}")
+                }
+            }
+        }
+    }
+
+    // ── Rule graph ──
+    if s.rules.len() > 0u64 || s.facts.len() > 0u64 {
+        starter.kit.section_title(mut v, "Rule graph")
+        draw_rule_graph(s, mut v)
+    }
+
+    // ── Validation warnings (compact, expandable) ──
+    if s.validation_warnings.len() > 0u64 {
+        let count = s.validation_warnings.len()
+        v.div { v =>
+            v.class("inline")
+            v.style_attr("cursor: pointer; margin-top: 8px;")
+            v.on_click(.ToggleValidation)
+            starter.kit.badge(mut v, "${count} warning(s)", "status-active")
+            v.text(if s.validation_expanded { " ▲" } else { " ▼" })
+        }
+        if s.validation_expanded {
+            v.ul { v =>
+                v.class("rows")
+                for i in 0..s.validation_warnings.len() {
+                    let w = s.validation_warnings[i]
+                    v.li { v =>
+                        v.key("w-$i")
+                        v.style_attr("color: var(--warning, #cc8844); font-size: 0.88em;")
+                        v.text("[${w.kind}] ${w.detail}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Wizard (runtime experience) ──────────────────────────────────────────────
+// End users: guided interview generated from the ruleset. One question at a time.
+
+priv fn draw_wizard(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Guided Wizard") }
+    v.p { v =>
+        v.class("muted")
+        v.text("Answer questions one at a time. The system explores the rule space as you go.")
+    }
+
+    starter.kit.card(mut v, { v =>
+        if s.wizard_done {
+            v.p { v =>
+                v.class("proof success")
+                v.text("Interview complete!")
+            }
+            // Answer summary
+            if s.wizard_history.len() > 0u64 {
+                starter.kit.section_title(mut v, "Your answers")
+                v.ul { v =>
+                    v.class("rows")
+                    for i in 0..s.wizard_history.len() {
+                        let h = s.wizard_history[i]
+                        v.li { v =>
+                            v.key("hs-$i")
+                            v.text("${h.question} → ${h.answer}")
+                        }
+                    }
+                }
+            }
+            // Result explanation from chaining trace
+            if s.wizard_trace.len() > 0u64 {
+                starter.kit.section_title(mut v, "What the engine derived")
+                v.ul { v =>
+                    v.class("rows")
+                    for i in 0..s.wizard_trace.len() {
+                        let step = s.wizard_trace[i]
+                        v.li { v =>
+                            v.key("wt-$i")
+                            v.text(step.detail.clone())
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("actions")
+                starter.kit.button(mut v, .WizardStart, "Start new interview", .Secondary)
+                starter.kit.button(mut v, .Go(.Rules), "View rules", .Primary)
+            }
+        } else if s.wizard_question.is_some() {
+            let q = s.wizard_question ?? WizardQuestion { text: "", slot_name: "", question_type: "text", options: [] }
+
+            // Progress bar with dynamic denominator
+            v.div { v =>
+                v.class("field")
+                v.span { v =>
+                    v.class("field-label")
+                    v.text("Step ${s.wizard_progress.current} of ${s.wizard_progress.total}")
+                }
+                v.div { v =>
+                    v.class("progress-bar")
+                    v.div { v =>
+                        v.class("progress-fill")
+                        let pct = if s.wizard_progress.total > 0u64 {
+                            (s.wizard_progress.current * 100u64) / s.wizard_progress.total
+                        } else { 0u64 }
+                        v.attr("style", "width: ${pct}%")
+                    }
+                }
+            }
+
+            // The question
+            v.h2 { v => v.text(q.text.clone()) }
+
+            // Answer input — render based on question_type
+            if q.question_type == "choice" && q.options.len() > 0u64 {
+                // Radio buttons for choice questions
+                v.div { v =>
+                    v.class("field")
+                    for i in 0..q.options.len() {
+                        let opt = q.options[i]
+                        v.div { v =>
+                            v.class("inline")
+                            v.input { v =>
+                                v.type_attr("radio")
+                                v.name_attr("wizard-choice")
+                                v.prop_str("value", opt.clone())
+                                v.prop_bool("checked", s.wizard_input == opt)
+                                v.on_input(.WizardInput)
+                            }
+                            v.text(" ${opt}")
+                        }
+                    }
+                }
+            } else if q.question_type == "dropdown" && q.options.len() > 0u64 {
+                // Dropdown select
+                v.div { v =>
+                    v.class("field")
+                    v.select { v =>
+                        v.on_input(.WizardInput)
+                        for opt in q.options {
+                            v.option { v =>
+                                v.prop_str("value", opt.clone())
+                                v.text(opt.clone())
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Default: text input
+                v.div { v =>
+                    v.class("field")
+                    v.input { v =>
+                        v.placeholder("Your answer...")
+                        v.prop_str("value", s.wizard_input)
+                        v.on_input(.WizardInput)
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("actions")
+                if s.wizard_history.len() > 1u64 {
+                    starter.kit.button(mut v, .WizardBack, "← Back", .Secondary)
+                }
+                let btn_label = if s.wizard_pending { "Submitting..." } else { "Submit answer" }
+                starter.kit.button(mut v, .WizardSubmit, btn_label, .Primary)
+                starter.kit.button(mut v, .Go(.Rules), "Save & exit", .Secondary)
+            }
+
+            // Live trace — show what the engine derived this turn
+            if s.wizard_trace.len() > 0u64 {
+                v.p { v =>
+                v.class("muted")
+                v.text("Engine trace:")
+            }
+                v.ul { v =>
+                    v.class("rows")
+                    for i in 0..s.wizard_trace.len() {
+                        let step = s.wizard_trace[i]
+                        v.li { v =>
+                            v.key("wt-$i")
+                            v.text(step.detail.clone())
+                        }
+                    }
+                }
+            }
+        } else {
+            // Start screen
+            v.p { v =>
+                v.class("muted")
+                v.text("Start a guided interview. The system will ask questions based on the ruleset.")
+            }
+            v.div { v =>
+                v.class("field")
+                v.span { v =>
+                v.class("field-label")
+                v.text("Intent")
+            }
+                v.input { v =>
+                    v.placeholder("e.g. rules.create")
+                    v.prop_str("value", s.wizard_intent)
+                    v.on_input(.WizardIntentInput)
+                }
+            }
+            v.div { v =>
+                v.class("field")
+                v.span { v =>
+                v.class("field-label")
+                v.text("Total steps")
+            }
+                v.input { v =>
+                    v.placeholder("e.g. 3")
+                    v.prop_str("value", "${s.wizard_total_slots}")
+                    v.on_input(.WizardTotalSlots)
+                }
+            }
+            v.div { v =>
+                v.class("actions")
+                let btn_label = if s.wizard_pending { "Starting..." } else { "Start interview" }
+                starter.kit.button(mut v, .WizardStart, btn_label, .Primary)
+            }
+        }
+    })
+}
+
+// ── Assistant (supplementary chat) ───────────────────────────────────────────
+
+priv fn draw_assistant(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Assistant") }
+    v.p { v =>
+        v.class("muted")
+        v.text("Ask questions conversationally. Supplementary to the structured wizard.")
+    }
+
+    starter.kit.card(mut v, { v =>
+        if s.chat_messages.len() > 0u64 {
+            v.div { v =>
+                v.class("chat-messages")
+                for i in 0..s.chat_messages.len() {
+                    let msg = s.chat_messages[i]
+                    v.div { v =>
+                        v.class(if msg.role == "user" { "chat-msg chat-user" } else if msg.role == "system" { "chat-msg chat-system" } else { "chat-msg chat-assistant" })
+                        v.text(msg.content.clone())
+                    }
+                }
+            }
+        } else {
+            v.p { v =>
+                v.class("muted")
+                v.text("Try: 'create a rule if it's rainy then take an umbrella' or 'show me active projects'")
+            }
+        }
+
+        v.div { v =>
+            v.class("field")
+            v.input { v =>
+                v.placeholder("Type a message...")
+                v.prop_str("value", s.chat_input)
+                v.on_input(.ChatInput)
+            }
+        }
+        v.div { v =>
+            v.class("actions")
+            let btn_label = if s.chat_pending { "Sending..." } else { "Send" }
+            starter.kit.button(mut v, .ChatSend, btn_label, .Primary)
+        }
+    })
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+priv fn draw_settings(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Settings") }
+    v.p { v =>
+                v.class("muted")
+                v.text("App preferences live here.")
+            }
+    v.p { v => v.text("${s.projects.len()} project(s) stored in this session.") }
+
+    // ── Data management ──
+    starter.kit.section_title(mut v, "Data")
+    starter.kit.card(mut v, { v =>
+        v.div { v =>
+            v.class("actions")
+            starter.kit.button(mut v, .ExportState, "Export (copy JSON)", .Secondary)
+            starter.kit.button(mut v, .Undo, "Undo", .Secondary)
+            starter.kit.button(mut v, .Redo, "Redo", .Secondary)
+        }
+        v.p { v =>
+            v.class("muted")
+            v.text("Undo: ${s.undo_stack.len()}  Redo: ${s.redo_stack.len()}")
+        }
+        starter.kit.text_field(mut v, "Import JSON", "Paste exported state JSON here", s.import_text, .ImportText)
+        v.div { v =>
+            v.class("actions")
+            starter.kit.button(mut v, .ImportState, "Import", .Primary)
+        }
+        
+        // Batch rule import
+        starter.kit.section_title(mut v, "Batch rule import")
+        v.p { v =>
+            v.class("muted")
+            v.text("Paste multiple rules in plain English, one per line. The assistant will create them all.")
+        }
+        starter.kit.text_field(mut v, "Rules (one per line)", "e.g. if rainy then wet_roads\nif wet_roads then umbrellas", s.batch_import_text, .BatchImportText)
+        v.div { v =>
+            v.class("actions")
+            let btn_label = if s.batch_import_pending { "Importing..." } else { "Import rules" }
+            starter.kit.button(mut v, .BatchImportRun, btn_label, .Primary)
+        }
+    })
+
+    v.p { v =>
+        v.class("muted")
+        v.text("UI: blood-web island. Engine: pure Blood code shared with the API server.")
+    }
+}
+
+// ── Rule graph (SVG visualization) ───────────────────────────────────────────
+
+/// Collect unique atom names from facts and rules.
+priv fn collect_atoms(s: State) -> Vec<str> {
+    let atoms = Vec.with_capacity<str>(16)
+    for f in s.facts {
+        if !atoms.contains(f.clone()) { atoms.push(f.clone()) }
+    }
+    for r in s.rules {
+        for c in r.conditions {
+            if !atoms.contains(c.atom.clone()) { atoms.push(c.atom.clone()) }
+        }
+        if !atoms.contains(r.conclusion.clone()) { atoms.push(r.conclusion.clone()) }
+    }
+    move atoms
+}
+
+/// Compute node position on a circle.
+priv fn node_pos(index: u64, total: u64, cx: f64, cy: f64, radius: f64) -> (f64, f64) {
+    if total == 0u64 { return (cx, cy) }
+    let angle = 2.0 * 3.14159265 * (index.to_f64() / total.to_f64()) - 1.5707963
+    let x = cx + radius * angle.cos()
+    let y = cy + radius * angle.sin()
+    (x, y)
+}
+
+/// Find index of atom in list.
+priv fn atom_index(atoms: Vec<str>, atom: str) -> u64 {
+    for i in 0..atoms.len() {
+        if atoms[i] == atom { return i }
+    }
+    0u64
+}
+
+/// Draw the rule graph as SVG.
+priv fn draw_rule_graph(s: State, mut v: web.View<Msg>) {
+    let atoms = collect_atoms(s)
+    if atoms.len() == 0u64 { return }
+
+    let width: f64 = 600.0
+    let height: f64 = 400.0
+    let cx: f64 = width / 2.0
+    let cy: f64 = height / 2.0
+    let radius: f64 = 140.0
+    let node_r: f64 = 30.0
+
+    let view_box = "0 0 ${width} ${height}"
+    v.svg(view_box) { v =>
+        v.class("rule-graph")
+        v.width_attr("100%")
+        v.height_attr("${height}")
+
+        // Draw edges first (behind nodes) — with arrowheads for direction
+        v.svg_defs { v =>
+            v.open_svg("marker")
+            v.attr("id", "arrowhead")
+            v.attr("viewBox", "0 0 10 10")
+            v.attr("refX", "9")
+            v.attr("refY", "5")
+            v.attr("markerWidth", "6")
+            v.attr("markerHeight", "6")
+            v.attr("orient", "auto-start-reverse")
+            v.open_svg("path")
+            v.attr("d", "M 0 0 L 10 5 L 0 10 z")
+            v.attr("fill", "var(--graph-edge)")
+            v.close()
+            v.close()
+        }
+        for r in s.rules {
+            let conc_idx = atom_index(atoms, r.conclusion.clone())
+            let (x2, y2) = node_pos(conc_idx, atoms.len(), cx, cy, radius)
+            for c in r.conditions {
+                let cond_idx = atom_index(atoms, c.atom.clone())
+                let (x1, y1) = node_pos(cond_idx, atoms.len(), cx, cy, radius)
+                v.svg_line { v =>
+                    v.attr("x1", "${x1}")
+                    v.attr("y1", "${y1}")
+                    v.attr("x2", "${x2}")
+                    v.attr("y2", "${y2}")
+                    v.attr("stroke", if c.negated { "var(--danger)" } else { "var(--graph-edge)" })
+                    v.attr("stroke-width", "1.5")
+                    v.attr("stroke-dasharray", if c.negated { "4 2" } else { "" })
+                    v.attr("marker-end", "url(#arrowhead)")
+                }
+            }
+        }
+
+        // Draw nodes — with provenance-based coloring
+        for i in 0..atoms.len() {
+            let atom = atoms[i]
+            let (x, y) = node_pos(i, atoms.len(), cx, cy, radius)
+            let is_fact = s.facts.contains(atom.clone())
+            let is_derived = s.derived.contains(atom.clone())
+            // Check if this atom is a conclusion of any rule (derivable)
+            let is_derivable = false
+            let producer_names = Vec.with_capacity<str>(4)
+            for r in s.rules {
+                if r.conclusion == atom {
+                    is_derivable = true
+                    producer_names.push(r.name.clone())
+                }
+            }
+            // Color by provenance:
+            //   green  = derived (forward chaining ran, atom was derived)
+            //   blue   = asserted fact (manually asserted)
+            //   orange = derivable (conclusion of a rule, not yet derived)
+            //   gray   = unknown (no known origin — condition only, no rule produces it)
+            let fill = if is_derived {
+                "var(--graph-derived)"
+            } else if is_fact {
+                "var(--graph-fact)"
+            } else if is_derivable {
+                "var(--graph-derivable)"
+            } else {
+                "var(--graph-unknown)"
+            }
+            // Tooltip: show provenance
+            let tooltip = if is_fact {
+                "Asserted fact"
+            } else if is_derived {
+                "Derived by forward chaining"
+            } else if is_derivable {
+                "Derived by: ${std.text.join(producer_names, ", ")}"
+            } else {
+                "Unknown origin — only appears as a condition"
+            }
+
+            v.svg_g { v =>
+                v.svg_circle { v =>
+                    v.attr("cx", "${x}")
+                    v.attr("cy", "${y}")
+                    v.attr("r", "${node_r}")
+                    v.attr("fill", fill)
+                    v.attr("stroke", "var(--graph-node-stroke)")
+                    v.attr("stroke-width", "1")
+                }
+                v.svg_text { v =>
+                    v.attr("x", "${x}")
+                    v.attr("y", "${y + 4.0}")
+                    v.attr("text-anchor", "middle")
+                    v.attr("font-size", "10")
+                    v.attr("fill", "var(--graph-node-text)")
+                    v.text(atom.clone())
+                }
+                // SVG title for tooltip
+                v.open_svg("title")
+                v.text(tooltip)
+                v.close()
+            }
+        }
+    }
+
+    // Legend
+    v.div { v =>
+        v.class("inline")
+        starter.kit.badge(mut v, "fact", "status-active")
+        v.text(" asserted  ")
+        starter.kit.badge(mut v, "derived", "status-done")
+        v.text(" derived  ")
+        v.span { v =>
+            v.style_attr("display: inline-block; width: 12px; height: 12px; background: var(--graph-derivable); border-radius: 50%; margin: 0 4px; vertical-align: middle;")
+        }
+        v.text(" derivable  ")
+        starter.kit.badge(mut v, "unknown", "")
+        v.text(" unknown origin")
+    }
+}

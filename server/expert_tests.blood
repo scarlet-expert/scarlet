@@ -1,0 +1,272 @@
+/// Tests for the propositional rule engine in expert.blood.
+namespace app.expert
+
+priv fn lit(atom: str, negated: bool) -> Literal {
+    Literal { atom: atom.clone(), negated }
+}
+
+priv fn rule(name: str, conditions: [Literal], conclusion: str) -> Rule {
+    let cs = Vec.with_capacity<Literal>(conditions.len())
+    for c in conditions { cs.push(c.clone()) }
+    Rule { name: name.clone(), conditions: cs, conclusion: conclusion.clone() }
+}
+
+priv fn kb(facts: [str], rules: [Rule]) -> Knowledge {
+    let fs = Vec.with_capacity<str>(facts.len())
+    for f in facts { fs.push(f.clone()) }
+    let rs = Vec.with_capacity<Rule>(rules.len())
+    for r in rules { rs.push(r.clone()) }
+    Knowledge { facts: fs, rules: rs }
+}
+
+test "forward chaining derives conclusions to a fixpoint" {
+    let base = kb(["rainy"], [
+        rule("wet roads", [lit("rainy", false)], "wet_roads"),
+        rule("umbrellas", [lit("wet_roads", false)], "umbrellas"),
+    ])
+    let result = forward_chain(move base)
+    assert result.facts.contains("wet_roads")
+    assert result.facts.contains("umbrellas")
+    assert result.facts.len() == 3u64
+}
+
+test "forward chaining honors negative conditions" {
+    let base = kb(["rainy"], [
+        rule("umbrellas", [lit("rainy", false), lit("sunny", true)], "umbrellas"),
+    ])
+    // sunny is not asserted, so `not sunny` holds and the rule fires
+    let result = forward_chain(move base)
+    assert result.facts.contains("umbrellas")
+}
+
+test "forward chaining does not re-derive existing facts" {
+    let base = kb(["rainy", "wet_roads"], [
+        rule("wet roads", [lit("rainy", false)], "wet_roads"),
+    ])
+    let result = forward_chain(move base)
+    assert result.facts.len() == 2u64
+}
+
+test "backward chaining proves a goal through a rule chain" {
+    let base = kb(["rainy"], [
+        rule("wet roads", [lit("rainy", false)], "wet_roads"),
+        rule("umbrellas", [lit("wet_roads", false)], "umbrellas"),
+    ])
+    assert prove_goal(base, "umbrellas")
+}
+
+test "backward chaining fails for an underived goal" {
+    let base = kb([], [rule("wet roads", [lit("rainy", false)], "wet_roads")])
+    assert !prove_goal(base, "umbrellas")
+}
+
+test "backward chaining detects cycles instead of looping" {
+    let base = kb([], [
+        rule("a needs b", [lit("b", false)], "a"),
+        rule("b needs a", [lit("a", false)], "b"),
+    ])
+    assert !prove_goal(base, "a")
+}
+
+test "backward chaining honors negative conditions" {
+    let base = kb([], [rule("umbrellas", [lit("sunny", true)], "umbrellas")])
+    // sunny is not provable, so `not sunny` holds
+    assert prove_goal(base, "umbrellas")
+}
+
+test "prove_goal_traced returns proof steps" {
+    let base = kb(["rainy"], [
+        rule("wet roads", [lit("rainy", false)], "wet_roads"),
+        rule("umbrellas", [lit("wet_roads", false)], "umbrellas"),
+    ])
+    let (result, trace) = prove_goal_traced(base, "umbrellas")
+    assert result
+    assert trace.len() > 0u64
+    // First step should reference the goal
+    assert trace[0].goal == "umbrellas"
+}
+
+test "validate_rules detects duplicates and circular deps" {
+    // Duplicate rules
+    let dup_rules = Vec.with_capacity<Rule>(2)
+    let c1 = Vec.with_capacity<Literal>(1)
+    c1.push(lit("rainy", false))
+    dup_rules.push(rule("r1", [lit("rainy", false)], "wet"))
+    dup_rules.push(rule("r2", [lit("rainy", false)], "wet"))
+    let no_facts = Vec.with_capacity<str>(0)
+    let warnings = validate_rules(dup_rules, no_facts)
+    assert warnings.len() > 0u64
+
+    // Circular dependency: a → b → a
+    let circ_rules = Vec.with_capacity<Rule>(2)
+    circ_rules.push(rule("a needs b", [lit("b", false)], "a"))
+    circ_rules.push(rule("b needs a", [lit("a", false)], "b"))
+    let no_facts2 = Vec.with_capacity<str>(0)
+    let warnings2 = validate_rules(circ_rules, no_facts2)
+    let has_circular = false
+    for w in warnings2 {
+        if w.kind == "circular" { has_circular = true }
+    }
+    assert has_circular
+}
+
+// ── Golden fixture acceptance tests ─────────────────────────────────────────
+
+test "golden: forward chaining derives transitive entailments" {
+    let kb = golden_fixture()
+    // Initial facts: raining, going_outside
+    assert kb.facts.len() == 2u64
+    assert kb.rules.len() == 3u64
+
+    let result = forward_chain(clone_kb(kb))
+    // Should derive: ground_wet (level 1), need_umbrella (level 2)
+    assert result.facts.contains("ground_wet")
+    assert result.facts.contains("need_umbrella")
+    assert result.facts.len() == 4u64  // raining, going_outside, ground_wet, need_umbrella
+    // no_umbrella_needed should NOT be derived (raining is true, so `not raining` fails)
+    assert !result.facts.contains("no_umbrella_needed")
+}
+
+test "golden: backward chaining proves transitive goal" {
+    let kb = golden_fixture()
+    // Prove need_umbrella — requires 2-level proof:
+    // need_umbrella ← ground_wet + going_outside
+    // ground_wet ← raining
+    let (result, trace) = prove_goal_traced(clone_kb(kb), "need_umbrella")
+    assert result
+    // Proof should have multiple steps (at least 3: goal, intermediate, fact)
+    assert trace.len() >= 3u64
+}
+
+test "golden: backward chaining fails without prerequisite" {
+    let kb = golden_fixture_retracted()
+    // Only going_outside, no raining → need_umbrella should NOT be provable
+    let result = prove_goal(clone_kb(kb), "need_umbrella")
+    assert !result
+    // But no_umbrella_needed SHOULD be provable (not raining + going_outside)
+    let result2 = prove_goal(clone_kb(kb), "no_umbrella_needed")
+    assert result2
+}
+
+test "golden: retraction demonstrates non-monotonic reasoning" {
+    // Scenario A: raining → need_umbrella is derived
+    let kb_raining = golden_fixture()
+    let result_a = forward_chain(clone_kb(kb_raining))
+    assert result_a.facts.contains("need_umbrella")
+    assert !result_a.facts.contains("no_umbrella_needed")
+
+    // Scenario B: retract raining (dry weather) → need_umbrella NOT derived,
+    // no_umbrella_needed IS derived instead
+    let kb_dry = golden_fixture_retracted()
+    let result_b = forward_chain(clone_kb(kb_dry))
+    assert !result_b.facts.contains("need_umbrella")
+    assert result_b.facts.contains("no_umbrella_needed")
+    assert result_b.facts.contains("going_outside")
+    // ground_wet should NOT be derived (no raining)
+    assert !result_b.facts.contains("ground_wet")
+}
+
+// ── Property tests (verify package) ─────────────────────────────────────────
+
+/// Atom names for property test generation.
+priv fn atom_names() -> Vec<str> {
+    let v = Vec.with_capacity<str>(5)
+    v.push("a")
+    v.push("b")
+    v.push("c")
+    v.push("d")
+    v.push("e")
+    move v
+}
+
+/// Generate a random Knowledge base with up to 3 facts and 3 rules.
+priv fn random_kb(mut t: std.Tape) -> Knowledge {
+    let names = atom_names()
+    let facts = Vec.with_capacity<str>(3)
+    let num_facts = t.uint_span(0u64, 3u64)
+    for _ in 0..num_facts {
+        let idx = t.uint_span(0u64, names.len() - 1u64)
+        let f = names[idx].clone()
+        if !facts.contains(f) { facts.push(f) }
+    }
+    let rules = Vec.with_capacity<Rule>(3)
+    let num_rules = t.uint_span(0u64, 3u64)
+    for i in 0..num_rules {
+        let cond_idx = t.uint_span(0u64, names.len() - 1u64)
+        let conc_idx = t.uint_span(0u64, names.len() - 1u64)
+        let negated = t.pick(2u64) == 1u64
+        let conds = Vec.with_capacity<Literal>(1)
+        conds.push(Literal { atom: names[cond_idx].clone(), negated: negated })
+        rules.push(Rule {
+            name: "r${i}",
+            conditions: move conds,
+            conclusion: names[conc_idx].clone(),
+        })
+    }
+    Knowledge { facts: move facts, rules: move rules }
+}
+
+test "property: forward chaining is idempotent" {
+    verify.property(verify.TrialOptions { seed: 42u64, trials: 200u64 }, |mut t| -> bool {
+        let base = random_kb(mut t)
+        let once = forward_chain(clone_kb(base))
+        let twice = forward_chain(clone_kb(once))
+        once.facts.len() == twice.facts.len() && all_facts_match(once.facts, twice.facts)
+    })
+}
+
+test "property: forward chaining is monotonic (facts only grow)" {
+    verify.property(verify.TrialOptions { seed: 99u64, trials: 200u64 }, |mut t| -> bool {
+        let base = random_kb(mut t)
+        let original_len = base.facts.len()
+        let result = forward_chain(move base)
+        result.facts.len() >= original_len
+    })
+}
+
+test "property: forward_chain_traced produces same facts as forward_chain" {
+    verify.property(verify.TrialOptions { seed: 7u64, trials: 200u64 }, |mut t| -> bool {
+        let base = random_kb(mut t)
+        let (traced_kb, _trace) = forward_chain_traced(clone_kb(base))
+        let plain_kb = forward_chain(move base)
+        traced_kb.facts.len() == plain_kb.facts.len() && all_facts_match(traced_kb.facts, plain_kb.facts)
+    })
+}
+
+test "property: prove_goal soundness — proved goals are derivable" {
+    verify.property(verify.TrialOptions { seed: 123u64, trials: 200u64 }, |mut t| -> bool {
+        let base = random_kb(mut t)
+        let names = atom_names()
+        let goal_idx = t.uint_span(0u64, names.len() - 1u64)
+        let goal = names[goal_idx].clone()
+        let proved = prove_goal(clone_kb(base), goal.clone())
+        if !proved { return true }  // vacuously true
+        // If proved, the goal must be in the forward-chained facts
+        let derived = forward_chain(move base)
+        derived.facts.contains(goal)
+    })
+}
+
+/// Clone a Knowledge base (deep copy).
+priv fn clone_kb(kb: Knowledge) -> Knowledge {
+    let facts = Vec.with_capacity<str>(kb.facts.len())
+    for f in kb.facts { facts.push(f.clone()) }
+    let rules = Vec.with_capacity<Rule>(kb.rules.len())
+    for r in kb.rules {
+        let conds = Vec.with_capacity<Literal>(r.conditions.len())
+        for c in r.conditions {
+            conds.push(Literal { atom: c.atom.clone(), negated: c.negated })
+        }
+        rules.push(Rule { name: r.name.clone(), conditions: move conds, conclusion: r.conclusion.clone() })
+    }
+    Knowledge { facts: move facts, rules: move rules }
+}
+
+/// Check that two fact vectors contain the same elements (order-independent).
+priv fn all_facts_match(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for f in a {
+        if !b.contains(f.clone()) { return false }
+    }
+    true
+}

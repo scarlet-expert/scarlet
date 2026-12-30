@@ -1,0 +1,364 @@
+/// Propositional rule engine with forward and backward chaining.
+/// Pure (no effects): facts and rules are plain data, so the engine is easy to test.
+/// Negative literals use the closed-world assumption.
+namespace app.expert
+
+@derive(Eq, Show, std.Json)
+pub struct Literal {
+    pub atom: str,
+    pub negated: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Rule {
+    pub name: str,
+    pub conditions: Vec<Literal>,
+    pub conclusion: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Knowledge {
+    pub facts: Vec<str>,
+    pub rules: Vec<Rule>,
+}
+
+/// One step in a chaining trace, for observability.
+@derive(Eq, Show, std.Json)
+pub struct ChainStep {
+    pub kind: str,       // "fire" (forward) or "prove"/"fail" (backward)
+    pub rule_name: str,  // which rule fired or was tried
+    pub detail: str,     // human-readable description
+}
+
+/// A literal holds when its atom's assertion matches its polarity.
+/// Negative literals hold when the atom is not asserted (closed world).
+pub fn literal_holds(facts: Vec<str>, lit: Literal) -> bool {
+    let asserted = facts.contains(lit.atom.clone())
+    if lit.negated { !asserted } else { asserted }
+}
+
+/// True when every condition of a rule holds against the facts.
+pub fn conditions_hold(conditions: Vec<Literal>, facts: Vec<str>) -> bool {
+    for c in conditions {
+        if !literal_holds(facts, c) { return false }
+    }
+    true
+}
+
+/// Forward chaining: repeatedly fire rules whose conditions hold, asserting
+/// their conclusions, until a full pass derives nothing new (fixpoint).
+/// Facts only grow, so the loop always terminates.
+pub fn forward_chain(move kb: Knowledge) -> Knowledge {
+    let rules = kb.rules.clone()
+    loop {
+        let changed = false
+        for rule in rules {
+            if conditions_hold(rule.conditions, kb.facts) && !kb.facts.contains(rule.conclusion.clone()) {
+                kb.facts.push(rule.conclusion.clone())
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    kb
+}
+
+/// Forward chaining with trace — returns the result and each firing step.
+pub fn forward_chain_traced(move kb: Knowledge) -> (Knowledge, Vec<ChainStep>) {
+    let rules = kb.rules.clone()
+    let trace = Vec.with_capacity<ChainStep>(16)
+    loop {
+        let changed = false
+        for rule in rules {
+            if conditions_hold(rule.conditions, kb.facts) && !kb.facts.contains(rule.conclusion.clone()) {
+                kb.facts.push(rule.conclusion.clone())
+                trace.push(ChainStep {
+                    kind: "fire",
+                    rule_name: rule.name.clone(),
+                    detail: "fired '${rule.name}': derived '${rule.conclusion}'",
+                })
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    (kb, move trace)
+}
+
+/// One step in a backward chaining proof trace.
+@derive(Eq, Show, std.Json)
+pub struct ProofStep {
+    pub goal: str,
+    pub depth: u64,
+    pub result: str,       // "fact", "rule", "cycle", "fail"
+    pub rule_name: str,    // empty if not rule-based
+    pub detail: str,
+}
+
+/// Backward chaining, public entry point: prove `goal` from the knowledge base.
+pub fn prove_goal(kb: Knowledge, goal: str) -> bool {
+    prove(kb, goal, Vec.new<str>())
+}
+
+/// Backward chaining with proof trace — returns result and each proof step.
+pub fn prove_goal_traced(kb: Knowledge, goal: str) -> (bool, Vec<ProofStep>) {
+    let trace = Vec.with_capacity<ProofStep>(16)
+    let result = prove_traced(kb, goal, Vec.new<str>(), 0u64, mut trace)
+    (result, move trace)
+}
+
+/// Backward chaining: a goal is proved when it is a fact, or when some rule
+/// concluding it has all conditions provable. `visiting` tracks the current
+/// proof path so cycles terminate instead of looping forever.
+fn prove(kb: Knowledge, goal: str, visiting: Vec<str>) -> bool {
+    if kb.facts.contains(goal.clone()) { return true }
+    if visiting.contains(goal.clone()) { return false }
+    let next = visiting.clone()
+    next.push(goal.clone())
+    for rule in kb.rules {
+        if rule.conclusion == goal && conditions_provable(kb, rule.conditions, next) {
+            return true
+        }
+    }
+    false
+}
+
+/// Backward chaining with trace accumulation via mutable borrow.
+fn prove_traced(kb: Knowledge, goal: str, visiting: Vec<str>, depth: u64, mut trace: Vec<ProofStep>) -> bool {
+    if kb.facts.contains(goal.clone()) {
+        trace.push(ProofStep {
+            goal: goal.clone(), depth: depth, result: "fact", rule_name: "",
+            detail: "'${goal}' is a known fact",
+        })
+        return true
+    }
+    if visiting.contains(goal.clone()) {
+        trace.push(ProofStep {
+            goal: goal.clone(), depth: depth, result: "cycle", rule_name: "",
+            detail: "cycle detected at '${goal}'",
+        })
+        return false
+    }
+    let next = visiting.clone()
+    next.push(goal.clone())
+    for rule in kb.rules {
+        if rule.conclusion == goal {
+            trace.push(ProofStep {
+                goal: goal.clone(), depth: depth, result: "rule", rule_name: rule.name.clone(),
+                detail: "trying rule '${rule.name}' for '${goal}'",
+            })
+            if conditions_provable_traced(kb, rule.conditions, next, depth + 1u64, mut trace) {
+                return true
+            }
+        }
+    }
+    trace.push(ProofStep {
+        goal: goal.clone(), depth: depth, result: "fail", rule_name: "",
+        detail: "no rule proves '${goal}'",
+    })
+    false
+}
+
+/// All conditions provable under the given visiting set.
+/// Negative conditions use closed-world: `not A` holds when `A` is not provable.
+fn conditions_provable(kb: Knowledge, conditions: Vec<Literal>, visiting: Vec<str>) -> bool {
+    for c in conditions {
+        let ok = if c.negated {
+            !prove(kb, c.atom.clone(), visiting)
+        } else {
+            prove(kb, c.atom.clone(), visiting)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Conditions provable with trace accumulation.
+fn conditions_provable_traced(kb: Knowledge, conditions: Vec<Literal>, visiting: Vec<str>, depth: u64, mut trace: Vec<ProofStep>) -> bool {
+    for c in conditions {
+        let ok = if c.negated {
+            !prove_traced(kb, c.atom.clone(), visiting, depth, mut trace)
+        } else {
+            prove_traced(kb, c.atom.clone(), visiting, depth, mut trace)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+// ── Rule validation ─────────────────────────────────────────────────────────
+
+/// A validation warning about the ruleset.
+@derive(Eq, Show, std.Json)
+pub struct ValidationWarning {
+    pub kind: str,       // "circular", "unreachable", "unsatisfiable", "duplicate"
+    pub rule_name: str,  // which rule (empty for ruleset-level warnings)
+    pub detail: str,
+}
+
+/// Validate a ruleset and return warnings.
+/// Checks: circular dependencies, unreachable conclusions, duplicate rules.
+pub fn validate_rules(rules: Vec<Rule>, facts: Vec<str>) -> Vec<ValidationWarning> {
+    let warnings = Vec.with_capacity<ValidationWarning>(8)
+
+    // Collect all atoms that appear as conclusions
+    let conclusions = Vec.with_capacity<str>(rules.len())
+    for r in rules {
+        if !conclusions.contains(r.conclusion.clone()) {
+            conclusions.push(r.conclusion.clone())
+        }
+    }
+
+    // Collect all atoms that appear as conditions
+    let condition_atoms = Vec.with_capacity<str>(rules.len() * 2)
+    for r in rules {
+        for c in r.conditions {
+            if !c.negated && !condition_atoms.contains(c.atom.clone()) {
+                condition_atoms.push(c.atom.clone())
+            }
+        }
+    }
+
+    // Check 1: Duplicate rules (same conditions + conclusion)
+    for i in 0..rules.len() {
+        for j in (i + 1u64)..rules.len() {
+            if rules[i].conclusion == rules[j].conclusion && conditions_match(rules[i].conditions, rules[j].conditions) {
+                warnings.push(ValidationWarning {
+                    kind: "duplicate",
+                    rule_name: rules[j].name.clone(),
+                    detail: "Duplicate of '${rules[i].name}' — same conditions and conclusion",
+                })
+            }
+        }
+    }
+
+    // Check 2: Circular dependencies (A → B → A)
+    for r in rules {
+        if depends_on(rules, r.conclusion.clone(), r.conclusion.clone(), Vec.new<str>(), 0u64) {
+            warnings.push(ValidationWarning {
+                kind: "circular",
+                rule_name: r.name.clone(),
+                detail: "Circular dependency: '${r.conclusion}' depends on itself",
+            })
+        }
+    }
+
+    // Check 3: Unreachable conclusions (never used as a condition by any rule,
+    // and not a known fact — means the rule's output goes nowhere)
+    for r in rules {
+        let used = condition_atoms.contains(r.conclusion.clone())
+        let is_fact = facts.contains(r.conclusion.clone())
+        if !used && !is_fact {
+            warnings.push(ValidationWarning {
+                kind: "unreachable",
+                rule_name: r.name.clone(),
+                detail: "'${r.conclusion}' is never used as a condition and is not a fact",
+            })
+        }
+    }
+
+    move warnings
+}
+
+/// Check if two condition lists match (same atoms, same negation).
+priv fn conditions_match(a: Vec<Literal>, b: Vec<Literal>) -> bool {
+    if a.len() != b.len() { return false }
+    for ca in a {
+        let found = false
+        for cb in b {
+            if ca.atom == cb.atom && ca.negated == cb.negated { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+/// Check if `target` depends on `source` through the rule graph (cycle detection).
+priv fn depends_on(rules: Vec<Rule>, source: str, target: str, visiting: Vec<str>, depth: u64) -> bool {
+    if depth > 20u64 { return false }  // prevent infinite recursion
+    if visiting.contains(source.clone()) { return false }
+    let next = visiting.clone()
+    next.push(source.clone())
+    for r in rules {
+        if r.conclusion == source {
+            for c in r.conditions {
+                if c.atom == target { return true }
+                if depends_on(rules, c.atom.clone(), target, next, depth + 1u64) { return true }
+            }
+        }
+    }
+    false
+}
+
+// ── Golden fixture for acceptance testing ───────────────────────────────────
+
+/// The golden fixture: a universally understandable ruleset covering
+/// forward chaining, backward chaining, and retraction (non-monotonic reasoning).
+///
+/// Domain: "Should I bring an umbrella?"
+///
+/// Rules (2-level transitive chain + negative condition):
+///   1. raining → ground_wet          (transitive level 1)
+///   2. ground_wet + going_outside → need_umbrella  (transitive level 2)
+///   3. not_raining + going_outside → no_umbrella_needed  (negative/retraction)
+///
+/// Forward chaining test:
+///   facts={raining, going_outside} → derives ground_wet, need_umbrella (2 steps)
+///
+/// Backward chaining test:
+///   prove(need_umbrella) from {raining, going_outside} → true (2-level proof)
+///   prove(need_umbrella) from {going_outside} → false (missing raining)
+///
+/// Retraction test (non-monotonic):
+///   Start: facts={raining, going_outside} → need_umbrella derived
+///   Retract raining, assert not_raining → need_umbrella NOT derived,
+///   no_umbrella_needed IS derived instead
+pub fn golden_fixture() -> Knowledge {
+    let rules = Vec.with_capacity<Rule>(3)
+
+    // Rule 1: raining → ground_wet (transitive level 1)
+    let conds1 = Vec.with_capacity<Literal>(1)
+    conds1.push(Literal { atom: "raining", negated: false })
+    rules.push(Rule {
+        name: "Rain wets the ground",
+        conditions: move conds1,
+        conclusion: "ground_wet",
+    })
+
+    // Rule 2: ground_wet + going_outside → need_umbrella (transitive level 2)
+    let conds2 = Vec.with_capacity<Literal>(2)
+    conds2.push(Literal { atom: "ground_wet", negated: false })
+    conds2.push(Literal { atom: "going_outside", negated: false })
+    rules.push(Rule {
+        name: "Wet ground means umbrella",
+        conditions: move conds2,
+        conclusion: "need_umbrella",
+    })
+
+    // Rule 3: not_raining + going_outside → no_umbrella_needed (negative/retraction)
+    let conds3 = Vec.with_capacity<Literal>(2)
+    conds3.push(Literal { atom: "raining", negated: true })
+    conds3.push(Literal { atom: "going_outside", negated: false })
+    rules.push(Rule {
+        name: "Dry weather needs no umbrella",
+        conditions: move conds3,
+        conclusion: "no_umbrella_needed",
+    })
+
+    // Initial facts for the "raining" scenario
+    let facts = Vec.with_capacity<str>(2)
+    facts.push("raining")
+    facts.push("going_outside")
+
+    Knowledge { facts: move facts, rules: move rules }
+}
+
+/// Golden fixture scenario: retraction test facts (dry weather).
+/// Use this to test non-monotonic reasoning: retract `raining`, assert dry weather.
+pub fn golden_fixture_retracted() -> Knowledge {
+    let kb = golden_fixture()
+    // Replace raining with not_raining scenario: just going_outside, no raining
+    let facts = Vec.with_capacity<str>(1)
+    facts.push("going_outside")
+    Knowledge { facts: move facts, rules: kb.rules }
+}

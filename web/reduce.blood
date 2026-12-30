@@ -1,0 +1,887 @@
+/// Reducer: `on` applies one user intent to the state and reports whether the
+/// view may have changed. Standalone island: every mutation is local,
+/// there are no server calls.
+namespace starter
+
+/// Request struct for /rules/generate.
+@derive(std.Json)
+struct RuleGenRequest {
+    text: str,
+}
+
+/// Response from the /rules/generate endpoint.
+@derive(std.Json)
+struct RuleGenResponse {
+    rule: Option<app.expert.Rule>,
+    error: Option<str>,
+}
+
+/// Chat message for /chat endpoint.
+@derive(std.Json)
+struct ChatRequestMessage {
+    role: str,
+    content: str,
+}
+
+/// Request for /chat endpoint.
+@derive(std.Json)
+struct ChatRequest {
+    messages: Vec<ChatRequestMessage>,
+    facts: Vec<str>,
+    rules: Vec<app.expert.Rule>,
+}
+
+/// Response from /chat endpoint.
+@derive(std.Json)
+struct ChatResponse {
+    message: str,
+    action: Option<std.json.Value>,
+    error: Option<str>,
+}
+
+/// Request for /wizard endpoint.
+@derive(std.Json)
+struct WizardRequest {
+    intent: str,
+    filled_slots: Vec<str>,
+    slot_values: std.json.Value,
+    facts: Vec<str>,
+    rules: Vec<app.expert.Rule>,
+    history: Vec<WizardQA>,
+    answer: Option<str>,
+    total_slots: Option<u64>,
+}
+
+/// Response from /wizard endpoint.
+@derive(std.Json)
+struct WizardResponse {
+    question: Option<WizardQuestion>,
+    progress: WizardProgress,
+    done: bool,
+    result: Option<std.json.Value>,
+    trace: Vec<app.expert.ChainStep>,
+    facts: Vec<str>,
+    filled_slots: Vec<str>,
+    history: Vec<WizardQA>,
+    error: Option<str>,
+}
+
+/// Push current state to undo stack before a mutation.
+fn push_undo(mut s: State) {
+    s.undo_stack.push(build_snapshot(s))
+    s.redo_stack = []
+    // Cap undo stack at 50 entries (length checked, remove won't fail)
+    while s.undo_stack.len() > 50u64 {
+        s.undo_stack.remove(0u64) ?? StateSnapshot {
+            facts: [], rules: [], wizard_intent: "",
+            wizard_filled_slots: [], wizard_history: [], wizard_done: false,
+        }
+    }
+}
+
+/// Recompute rule validation warnings after rule/fact changes.
+fn refresh_validation(mut s: State) {
+    s.validation_warnings = app.expert.validate_rules(s.rules.clone(), s.facts.clone())
+}
+
+/// Build a snapshot from current state.
+fn build_snapshot(s: State) -> StateSnapshot {
+    StateSnapshot {
+        facts: s.facts.clone(),
+        rules: s.rules.clone(),
+        wizard_intent: s.wizard_intent.clone(),
+        wizard_filled_slots: s.wizard_filled_slots.clone(),
+        wizard_history: s.wizard_history.clone(),
+        wizard_done: s.wizard_done,
+    }
+}
+
+/// Execute an action returned by the chat assistant.
+/// Returns a result message describing what was done (empty if nothing happened).
+fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<Msg>) -> str {
+    let action_type = match action.get_view("type") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let params = match action.get_view("params") {
+        .Some(v) => v,
+        .None => return "",
+    }
+
+    match action_type {
+        "assert_fact" => {
+            let fact = match params.get_view("fact") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if fact.len() > 0u64 && !s.facts.contains(fact.clone()) {
+                push_undo(mut s)
+                s.facts.push(fact.clone())
+                queue_state_save(mut s, mut cmds)
+                return "✓ Fact asserted: ${fact}"
+            }
+            return "Fact '${fact}' already exists."
+        }
+        "run_forward" => {
+            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let result = app.expert.forward_chain(move kb)
+            let new_count = result.facts.len() - s.facts.len()
+            s.derived = result.facts
+            if new_count > 0u64 {
+                return "✓ Forward chaining derived ${new_count} new fact(s)."
+            }
+            return "Forward chaining complete — no new facts derived (fixpoint reached)."
+        }
+        "prove_goal" => {
+            let goal = match params.get_view("goal") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if goal.len() > 0u64 {
+                let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+                let (result, trace) = app.expert.prove_goal_traced(kb, goal.clone())
+                let trace_len = trace.len()
+                let result_msg = if result {
+                    "✓ Proved: '${goal}' (${trace_len} proof steps — see Rules screen for path)."
+                } else {
+                    "✗ Not proved: '${goal}' (${trace_len} steps attempted)."
+                }
+                s.proof = if result { "Proved" } else { "Not proved" }
+                s.proof_trace = trace
+                s.goal = goal
+                return result_msg
+            }
+            return ""
+        }
+        "create_rule" => {
+            let name = match params.get_view("name") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            let conclusion = match params.get_view("conclusion") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if name.len() > 0u64 && conclusion.len() > 0u64 {
+                let conds = Vec.with_capacity<app.expert.Literal>(4)
+                if params.get_view("conditions") is .Some(conditions) {
+                    if conditions.is_array() {
+                        let arr_len = conditions.len()
+                        for i in 0..arr_len {
+                            if conditions.at_view(i) is .Some(c) {
+                                let atom = match c.get_view("atom") {
+                                    .Some(v) => v.as_str() ?? "",
+                                    .None => "",
+                                }
+                                let negated = match c.get_view("negated") {
+                                    .Some(v) => v.as_bool() ?? false,
+                                    .None => false,
+                                }
+                                if atom.len() > 0u64 {
+                                    conds.push(app.expert.Literal { atom: atom, negated: negated })
+                                }
+                            }
+                        }
+                    }
+                }
+                if conds.len() > 0u64 {
+                    push_undo(mut s)
+                    let result_msg = "✓ Rule created: '${name}' → ${conclusion}"
+                    let toast_msg = "Rule created: ${name}"
+                    s.rules.push(app.expert.Rule {
+                        name: name,
+                        conditions: move conds,
+                        conclusion: conclusion,
+                    })
+                    queue_state_save(mut s, mut cmds)
+                    show_toast(mut s, toast_msg, "success")
+                    return result_msg
+                }
+                return "Rule '${name}' needs at least one condition."
+            }
+            return "Rule needs both a name and a conclusion."
+        }
+        "create_ruleset" => {
+            // Parse an array of rules from params.rules
+            if params.get_view("rules") is .Some(rules_val) {
+                if rules_val.is_array() {
+                    push_undo(mut s)
+                    let arr_len = rules_val.len()
+                    let created = 0u64
+                    let names = Vec.with_capacity<str>(arr_len)
+                    for i in 0..arr_len {
+                        if rules_val.at_view(i) is .Some(r) {
+                            let name = match r.get_view("name") {
+                                .Some(v) => v.as_str() ?? "",
+                                .None => "",
+                            }
+                            let conclusion = match r.get_view("conclusion") {
+                                .Some(v) => v.as_str() ?? "",
+                                .None => "",
+                            }
+                            if name.len() == 0u64 || conclusion.len() == 0u64 { continue }
+                            let conds = Vec.with_capacity<app.expert.Literal>(4)
+                            if r.get_view("conditions") is .Some(conditions) {
+                                if conditions.is_array() {
+                                    let clen = conditions.len()
+                                    for j in 0..clen {
+                                        if conditions.at_view(j) is .Some(c) {
+                                            let atom = match c.get_view("atom") {
+                                                .Some(v) => v.as_str() ?? "",
+                                                .None => "",
+                                            }
+                                            let negated = match c.get_view("negated") {
+                                                .Some(v) => v.as_bool() ?? false,
+                                                .None => false,
+                                            }
+                                            if atom.len() > 0u64 {
+                                                conds.push(app.expert.Literal { atom: atom, negated: negated })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if conds.len() > 0u64 {
+                                names.push(name.clone())
+                                s.rules.push(app.expert.Rule {
+                                    name: name,
+                                    conditions: move conds,
+                                    conclusion: conclusion,
+                                })
+                                created += 1u64
+                            }
+                        }
+                    }
+                    if created > 0u64 {
+                        queue_state_save(mut s, mut cmds)
+                        return "✓ Created ${created} rule(s): ${std.text.join(names, ", ")}"
+                    }
+                    return "No valid rules found in the ruleset."
+                }
+            }
+            return "Invalid ruleset format."
+        }
+        _ => return ""
+    }
+}
+
+/// Queue a state save to the server (fire-and-forget).
+fn queue_state_save(mut s: State, mut cmds: web.Cmds<Msg>) {
+    refresh_validation(mut s)
+    let req_id = s.effects.once(EffectTag.StateSave)
+    let body = std.json.encode(build_snapshot(s))
+    cmds.fetch_req(req_id, "PUT", "/state", body)
+}
+
+/// Show a toast notification.
+fn show_toast(mut s: State, move msg: str, move kind: str) {
+    s.toast = msg
+    s.toast_kind = kind
+}
+
+/// Reset the rule builder form.
+fn reset_rule_form(mut s: State) {
+    s.rule_name = ""
+    s.conditions = []
+    s.conclusion = ""
+    s.editing_rule = .None
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .Go(screen) => {
+            s.screen = screen
+            s.proof = ""
+            true
+        }
+        .DraftName => {
+            s.draft_name = ev.value.clone()
+            true
+        }
+        .DraftStatus => {
+            s.draft_status = ev.value.clone()
+            true
+        }
+        .DraftDue => {
+            s.draft_due = ev.value.clone()
+            true
+        }
+        .Save => {
+            if s.draft_name.trim().is_empty() { return true }
+            if s.editing == 0u64 {
+                s.projects.push(Project {
+                    id: s.next_id,
+                    name: s.draft_name.clone(),
+                    status: s.draft_status.clone(),
+                    due: s.draft_due.clone(),
+                })
+                s.next_id += 1u64
+            } else {
+                let editing = s.editing
+                for i in 0..s.projects.len() {
+                    if s.projects[i].id == editing {
+                        s.projects[i].name = s.draft_name.clone()
+                        s.projects[i].status = s.draft_status.clone()
+                        s.projects[i].due = s.draft_due.clone()
+                    }
+                }
+            }
+            reset_draft(mut s)
+            true
+        }
+        .Edit(id) => {
+            for i in 0..s.projects.len() {
+                if s.projects[i].id == id {
+                    s.draft_name = s.projects[i].name.clone()
+                    s.draft_status = s.projects[i].status.clone()
+                    s.draft_due = s.projects[i].due.clone()
+                    s.editing = id
+                }
+            }
+            true
+        }
+        .Delete(id) => {
+            let kept: Vec<Project> = []
+            for p in s.projects {
+                if p.id != id { kept.push(p.clone()) }
+            }
+            s.projects = move kept
+            if s.editing == id { reset_draft(mut s) }
+            true
+        }
+        .CancelEdit => {
+            reset_draft(mut s)
+            true
+        }
+        .FactInput => {
+            s.fact_input = ev.value.clone()
+            true
+        }
+        .AssertFact => {
+            if s.fact_input.len() > 0u64 && !s.facts.contains(s.fact_input.clone()) {
+                push_undo(mut s)
+                let fact_name = s.fact_input.clone()
+                s.facts.push(fact_name.clone())
+                queue_state_save(mut s, mut cmds)
+                show_toast(mut s, "Fact asserted: ${fact_name}", "success")
+            }
+            s.fact_input = ""
+            true
+        }
+        .RuleName => {
+            s.rule_name = ev.value.clone()
+            true
+        }
+        .CondInput(idx) => {
+            if idx < s.conditions.len() {
+                s.conditions[idx].atom = ev.value.clone()
+            }
+            true
+        }
+        .ToggleCondNot(idx) => {
+            if idx < s.conditions.len() {
+                s.conditions[idx].negated = !s.conditions[idx].negated
+            }
+            true
+        }
+        .AddCondition => {
+            s.conditions.push(ConditionDraft { atom: "", negated: false })
+            true
+        }
+        .RemoveCondition(idx) => {
+            if idx < s.conditions.len() {
+                let kept = Vec.with_capacity<ConditionDraft>(s.conditions.len() - 1u64)
+                for i in 0..s.conditions.len() {
+                    if i != idx { kept.push(s.conditions[i].clone()) }
+                }
+                s.conditions = move kept
+            }
+            true
+        }
+        .Conclusion => {
+            s.conclusion = ev.value.clone()
+            true
+        }
+        .AddRule => {
+            push_undo(mut s)
+            let conditions = Vec.with_capacity<app.expert.Literal>(s.conditions.len())
+            for c in s.conditions {
+                if c.atom.len() > 0u64 {
+                    conditions.push(app.expert.Literal { atom: c.atom.clone(), negated: c.negated })
+                }
+            }
+            if conditions.len() == 0u64 { return true }
+            let rule = app.expert.Rule {
+                name: s.rule_name.clone(),
+                conditions: move conditions,
+                conclusion: s.conclusion.clone(),
+            }
+            match s.editing_rule {
+                .Some(idx) => {
+                    if idx < s.rules.len() {
+                        s.rules[idx] = rule
+                    }
+                }
+                .None => {
+                    s.rules.push(rule)
+                }
+            }
+            let was_editing = s.editing_rule.is_some()
+            reset_rule_form(mut s)
+            queue_state_save(mut s, mut cmds)
+            show_toast(mut s, if was_editing { "Rule updated" } else { "Rule added" }, "success")
+            true
+        }
+        .EditRule(idx) => {
+            if idx < s.rules.len() {
+                let r = s.rules[idx]
+                s.rule_name = r.name.clone()
+                s.conclusion = r.conclusion.clone()
+                s.conditions = []
+                for c in r.conditions {
+                    s.conditions.push(ConditionDraft { atom: c.atom.clone(), negated: c.negated })
+                }
+                s.editing_rule = .Some(idx)
+            }
+            true
+        }
+        .DeleteRule(idx) => {
+            if idx < s.rules.len() {
+                push_undo(mut s)
+                let kept = Vec.with_capacity<app.expert.Rule>(s.rules.len() - 1u64)
+                for i in 0..s.rules.len() {
+                    if i != idx { kept.push(s.rules[i].clone()) }
+                }
+                s.rules = move kept
+                // If we were editing this rule or a later one, reset the form
+                match s.editing_rule {
+                    .Some(edit_idx) => {
+                        if edit_idx == idx { reset_rule_form(mut s) }
+                        else if edit_idx > idx { s.editing_rule = .Some(edit_idx - 1u64) }
+                    }
+                    .None => {}
+                }
+                queue_state_save(mut s, mut cmds)
+                show_toast(mut s, "Rule deleted", "info")
+            }
+            true
+        }
+        .CancelRuleEdit => {
+            reset_rule_form(mut s)
+            true
+        }
+        .RunForward => {
+            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let result = app.expert.forward_chain(move kb)
+            s.derived = result.facts
+            true
+        }
+        .GoalInput => {
+            s.goal = ev.value.clone()
+            true
+        }
+        .ProveGoal => {
+            let kb = app.expert.Knowledge { facts: s.facts.clone(), rules: s.rules.clone() }
+            let (result, trace) = app.expert.prove_goal_traced(kb, s.goal.clone())
+            s.proof = if result { "Proved" } else { "Not proved" }
+            s.proof_trace = trace
+            true
+        }
+        .LoadExample => {
+            s.facts.push("rainy")
+            let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+            wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+            s.rules.push(app.expert.Rule {
+                name: "wet roads",
+                conditions: wet_conds,
+                conclusion: "wet_roads",
+            })
+            let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+            umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
+            s.rules.push(app.expert.Rule {
+                name: "umbrellas",
+                conditions: umb_conds,
+                conclusion: "umbrellas",
+            })
+            queue_state_save(mut s, mut cmds)
+            true
+        }
+        .AiInput => {
+            s.ai_input = ev.value.clone()
+            true
+        }
+        .AiGenerate => {
+            if s.ai_input.trim().is_empty() { return true }
+            if s.ai_generating { return true }
+            s.ai_generating = true
+            s.ai_error = ""
+            s.ai_response_body = ""
+            let req_id = s.effects.once(EffectTag.AiGenerate)
+            // Build JSON body properly
+            let body = std.json.encode(RuleGenRequest { text: s.ai_input.clone() })
+            cmds.fetch_req(req_id, "POST", "/rules/generate", body)
+            true
+        }
+        .AiResponseReceived => {
+            s.ai_generating = false
+            if s.ai_response_body.is_empty() {
+                s.ai_error = "Empty response from server"
+                return true
+            }
+            let response = try {
+                std.json.decode<RuleGenResponse>(s.ai_response_body.clone())?
+            } catch {
+                std.json.Bad { .. } => {
+                    s.ai_error = "Failed to parse server response"
+                    return true
+                }
+            }
+            match response.rule {
+                .Some(rule) => {
+                    s.rules.push(rule)
+                    s.ai_input = ""
+                    s.ai_error = ""
+                }
+                .None => {
+                    s.ai_error = response.error ?? "Unknown error from server"
+                }
+            }
+            true
+        }
+        .ChatInput => {
+            s.chat_input = ev.value.clone()
+            true
+        }
+        .ChatSend => {
+            if s.chat_input.trim().is_empty() { return true }
+            if s.chat_pending { return true }
+            // Add user message to history
+            s.chat_messages.push(ChatMessage { role: "user", content: s.chat_input.clone() })
+            s.chat_pending = true
+            s.chat_response_body = ""
+            let req_id = s.effects.once(EffectTag.Chat)
+            // Build request with conversation history + current state
+            let messages = Vec.with_capacity<ChatRequestMessage>(s.chat_messages.len())
+            for m in s.chat_messages {
+                messages.push(ChatRequestMessage { role: m.role.clone(), content: m.content.clone() })
+            }
+            let body = std.json.encode(ChatRequest {
+                messages: move messages,
+                facts: s.facts.clone(),
+                rules: s.rules.clone(),
+            })
+            cmds.fetch_req(req_id, "POST", "/chat", body)
+            s.chat_input = ""
+            true
+        }
+        .ChatResponseReceived => {
+            s.chat_pending = false
+            s.batch_import_pending = false
+            if s.chat_response_body.is_empty() {
+                s.chat_messages.push(ChatMessage { role: "assistant", content: "Error: empty response" })
+                return true
+            }
+            let response = try {
+                std.json.decode<ChatResponse>(s.chat_response_body.clone())?
+            } catch {
+                std.json.Bad { .. } => {
+                    s.chat_messages.push(ChatMessage { role: "assistant", content: "Error: failed to parse response" })
+                    return true
+                }
+            }
+            if response.error.is_some() {
+                s.chat_messages.push(ChatMessage { role: "assistant", content: response.error ?? "Unknown error" })
+                return true
+            }
+            // Add assistant message
+            s.chat_messages.push(ChatMessage { role: "assistant", content: response.message.clone() })
+            // Execute action if present, and show result as a system message
+            match response.action {
+                .Some(action_json) => {
+                    let result = execute_chat_action(mut s, action_json, mut cmds)
+                    if result.len() > 0u64 {
+                        s.chat_messages.push(ChatMessage { role: "system", content: result })
+                    }
+                }
+                .None => {}
+            }
+            true
+        }
+        .WizardIntentInput => {
+            s.wizard_intent = ev.value.clone()
+            true
+        }
+        .WizardTotalSlots => {
+            let n = std.num.parse_u64(ev.value.clone()) ?? 3u64
+            s.wizard_total_slots = if n == 0u64 { 3u64 } else { n }
+            true
+        }
+        .WizardStart => {
+            if s.wizard_pending { return true }
+            s.wizard_pending = true
+            s.wizard_done = false
+            s.wizard_filled_slots = []
+            s.wizard_history = []
+            s.wizard_response_body = ""
+            s.wizard_trace = []
+            let req_id = s.effects.once(EffectTag.Wizard)
+            let body = std.json.encode(WizardRequest {
+                intent: s.wizard_intent.clone(),
+                filled_slots: [],
+                slot_values: std.json.Value.Null,
+                facts: s.facts.clone(),
+                rules: s.rules.clone(),
+                history: [],
+                answer: .None,
+                total_slots: .Some(s.wizard_total_slots),
+            })
+            cmds.fetch_req(req_id, "POST", "/wizard", body)
+            true
+        }
+        .WizardInput => {
+            s.wizard_input = ev.value.clone()
+            true
+        }
+        .WizardSubmit => {
+            if s.wizard_pending { return true }
+            s.wizard_pending = true
+            s.wizard_response_body = ""
+            let req_id = s.effects.once(EffectTag.Wizard)
+            let body = std.json.encode(WizardRequest {
+                intent: s.wizard_intent.clone(),
+                filled_slots: s.wizard_filled_slots.clone(),
+                slot_values: std.json.Value.Null,
+                facts: s.facts.clone(),
+                rules: s.rules.clone(),
+                history: s.wizard_history.clone(),
+                answer: .Some(s.wizard_input.clone()),
+                total_slots: .Some(s.wizard_total_slots),
+            })
+            cmds.fetch_req(req_id, "POST", "/wizard", body)
+            s.wizard_input = ""
+            true
+        }
+        .WizardResponseReceived => {
+            s.wizard_pending = false
+            if s.wizard_response_body.is_empty() {
+                return true
+            }
+            let response = try {
+                std.json.decode<WizardResponse>(s.wizard_response_body.clone())?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            if response.error.is_some() {
+                return true
+            }
+            // Sync state from server response
+            s.facts = response.facts
+            s.wizard_filled_slots = response.filled_slots
+            s.wizard_history = response.history
+            s.wizard_progress = response.progress
+            s.wizard_done = response.done
+            s.wizard_question = response.question
+            s.wizard_trace = response.trace
+            // Persist to server + localStorage
+            queue_state_save(mut s, mut cmds)
+            cmds.storage_set("blood_state", std.json.encode(build_snapshot(s)))
+            true
+        }
+        .StateLoadResponse => {
+            if s.state_loaded { return true }
+            s.state_loaded = true
+            if s.state_load_body.is_empty() { return true }
+            let snapshot = try {
+                std.json.decode<StateSnapshot>(s.state_load_body.clone())?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            // Restore state from server
+            s.facts = snapshot.facts
+            s.rules = snapshot.rules
+            s.wizard_intent = snapshot.wizard_intent
+            s.wizard_filled_slots = snapshot.wizard_filled_slots
+            s.wizard_history = snapshot.wizard_history
+            s.wizard_done = snapshot.wizard_done
+            true
+        }
+        .ExportState => {
+            // Copy state JSON to clipboard
+            let json = std.json.encode(build_snapshot(s))
+            cmds.clipboard_write(json)
+            true
+        }
+        .ImportState => {
+            let json = s.import_text.clone()
+            if json.trim().is_empty() { return true }
+            let snapshot = try {
+                std.json.decode<StateSnapshot>(json)?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            push_undo(mut s)
+            s.facts = snapshot.facts
+            s.rules = snapshot.rules
+            s.wizard_intent = snapshot.wizard_intent
+            s.wizard_filled_slots = snapshot.wizard_filled_slots
+            s.wizard_history = snapshot.wizard_history
+            s.wizard_done = snapshot.wizard_done
+            s.import_text = ""
+            queue_state_save(mut s, mut cmds)
+            true
+        }
+        .ImportText => {
+            s.import_text = ev.value.clone()
+            true
+        }
+        .Undo => {
+            if s.undo_stack.len() > 0u64 {
+                // Push current state to redo
+                s.redo_stack.push(build_snapshot(s))
+                // Pop from undo and restore
+                let snapshot = try { s.undo_stack.pop()? } catch { std.NotFound { .. } => return true }
+                s.facts = snapshot.facts
+                s.rules = snapshot.rules
+                s.wizard_intent = snapshot.wizard_intent
+                s.wizard_filled_slots = snapshot.wizard_filled_slots
+                s.wizard_history = snapshot.wizard_history
+                s.wizard_done = snapshot.wizard_done
+                queue_state_save(mut s, mut cmds)
+            }
+            true
+        }
+        .Redo => {
+            if s.redo_stack.len() > 0u64 {
+                // Push current state to undo
+                s.undo_stack.push(build_snapshot(s))
+                // Pop from redo and restore
+                let snapshot = try { s.redo_stack.pop()? } catch { std.NotFound { .. } => return true }
+                s.facts = snapshot.facts
+                s.rules = snapshot.rules
+                s.wizard_intent = snapshot.wizard_intent
+                s.wizard_filled_slots = snapshot.wizard_filled_slots
+                s.wizard_history = snapshot.wizard_history
+                s.wizard_done = snapshot.wizard_done
+                queue_state_save(mut s, mut cmds)
+            }
+            true
+        }
+        .ToggleValidation => {
+            s.validation_expanded = !s.validation_expanded
+            true
+        }
+        .RuleSearch => {
+            s.rule_search = ev.value.clone()
+            true
+        }
+        .SandboxInput => {
+            s.sandbox_input = ev.value.clone()
+            true
+        }
+        .SandboxRun => {
+            // Run forward chaining with sandbox facts + real facts, without mutating real state
+            let sandbox_facts = Vec.with_capacity<str>(s.facts.len() + 4)
+            for f in s.facts { sandbox_facts.push(f.clone()) }
+            // Parse comma-separated sandbox input
+            for part in s.sandbox_input.split(",") {
+                let trimmed = part.trim()
+                if trimmed.len() > 0u64 && !sandbox_facts.contains(trimmed.clone()) {
+                    sandbox_facts.push(trimmed.clone())
+                }
+            }
+            let kb = app.expert.Knowledge { facts: move sandbox_facts, rules: s.rules.clone() }
+            let result = app.expert.forward_chain(move kb)
+            s.sandbox_results = result.facts
+            true
+        }
+        .ToggleSandbox => {
+            s.sandbox_expanded = !s.sandbox_expanded
+            true
+        }
+        .WizardBack => {
+            // Go back to the previous question in history
+            if s.wizard_history.len() > 1u64 {
+                // Remove the last (current, unanswered) question
+                let _ = s.wizard_history.pop() ?? WizardQA { question: "", answer: "", slot_name: "" }
+                // The new last entry has the previous question — load its answer into input
+                let last_idx = s.wizard_history.len() - 1u64
+                let last = s.wizard_history[last_idx].clone()
+                s.wizard_input = last.answer.clone()
+                // Remove it from history so it can be re-answered
+                let _ = s.wizard_history.pop() ?? WizardQA { question: "", answer: "", slot_name: "" }
+                // Also remove from filled slots
+                if s.wizard_filled_slots.contains(last.slot_name.clone()) {
+                    let kept = Vec.with_capacity<str>(s.wizard_filled_slots.len())
+                    for slot in s.wizard_filled_slots {
+                        if slot != last.slot_name { kept.push(slot.clone()) }
+                    }
+                    s.wizard_filled_slots = move kept
+                }
+                // Restore the question display
+                s.wizard_question = .Some(WizardQuestion {
+                    text: last.question.clone(),
+                    slot_name: last.slot_name.clone(),
+                    question_type: "text",
+                    options: [],
+                })
+                s.wizard_done = false
+                // Recompute progress
+                s.wizard_progress = WizardProgress {
+                    current: s.wizard_filled_slots.len(),
+                    total: s.wizard_total_slots,
+                }
+            }
+            true
+        }
+        .DismissToast => {
+            s.toast = ""
+            true
+        }
+        .BatchImportText => {
+            s.batch_import_text = ev.value.clone()
+            true
+        }
+        .BatchImportRun => {
+            if s.batch_import_pending || s.batch_import_text.trim().is_empty() { return true }
+            s.batch_import_pending = true
+            // Send to chat endpoint as a create_ruleset request
+            let req_id = s.effects.once(EffectTag.Chat)
+            let messages = Vec.with_capacity<ChatRequestMessage>(1)
+            messages.push(ChatRequestMessage {
+                role: "user",
+                content: "Create a ruleset from these rules described in plain English. Return a create_ruleset action with all rules. Rules to create:\n${s.batch_import_text}",
+            })
+            let body = std.json.encode(ChatRequest {
+                messages: move messages,
+                facts: s.facts.clone(),
+                rules: s.rules.clone(),
+            })
+            cmds.fetch_req(req_id, "POST", "/chat", body)
+            s.batch_import_text = ""
+            show_toast(mut s, "Batch import started...", "info")
+            true
+        }
+        .LoadGoldenFixture => {
+            let req_id = s.effects.once(EffectTag.FixtureLoad)
+            cmds.fetch_get(req_id, "/fixture/golden")
+            true
+        }
+        .FixtureLoaded => {
+            if s.fixture_body.is_empty() { return true }
+            let kb = try {
+                std.json.decode<app.expert.Knowledge>(s.fixture_body.clone())?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            push_undo(mut s)
+            s.facts = kb.facts
+            s.rules = kb.rules
+            s.derived = []
+            s.proof = ""
+            s.proof_trace = []
+            queue_state_save(mut s, mut cmds)
+            show_toast(mut s, "Golden fixture loaded: ${s.rules.len()} rules, ${s.facts.len()} facts", "success")
+            true
+        }
+    }
+}

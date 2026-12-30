@@ -1,0 +1,155 @@
+/// Scarlet island: `bw_*` exports wrap `web.IslandHost<State, Msg>`.
+/// The host page mounts it with mountWasm from blood-dom (see host/index.html).
+namespace starter
+
+@export("bw_open")
+pub fn bw_open(init_bytes: [u8]) -> u64 {
+    let _ = init_bytes
+    std.hot.box_new(web.IslandHost.new<State, Msg>(State.empty()))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<web.IslandHost<State, Msg>>(handle) { 1u32 } else { 0u32 }
+}
+
+/// Init function: queue initial state load from server.
+fn init_load(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.state_loaded { return }
+    let req_id = s.effects.once(EffectTag.StateLoad)
+    cmds.fetch_get(req_id, "/state")
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let n = h.mount_with(init_load, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    let n = h.dispatch(slot, val, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let payload_str = std.text.from_utf8_lossy(payload)
+    let event = web.HostEvent.decode(kind, req_id, payload_str)
+    match event {
+        .FetchOk(id, reply) => {
+            let tag = h.state.effects.take(id)
+            if tag == .Some(EffectTag.AiGenerate) {
+                h.state.ai_response_body = reply.body.clone()
+                let n = h.dispatch_msg(.AiResponseReceived, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.Chat) {
+                h.state.chat_response_body = reply.body.clone()
+                let n = h.dispatch_msg(.ChatResponseReceived, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.Wizard) {
+                h.state.wizard_response_body = reply.body.clone()
+                let n = h.dispatch_msg(.WizardResponseReceived, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.StateLoad) {
+                h.state.state_load_body = reply.body.clone()
+                let n = h.dispatch_msg(.StateLoadResponse, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.StateSave) {
+                // Fire-and-forget — just put the host back
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return 0u32
+            }
+            if tag == .Some(EffectTag.FixtureLoad) {
+                h.state.fixture_body = reply.body.clone()
+                let n = h.dispatch_msg(.FixtureLoaded, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+        }
+        .FetchErr(id, err) => {
+            let tag = h.state.effects.take(id)
+            if tag == .Some(EffectTag.AiGenerate) {
+                h.state.ai_generating = false
+                h.state.ai_error = "Fetch failed: ${err}"
+                let next = web.View.new<Msg>()
+                draw(h.state, mut next)
+                let n = h.commit(move next, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.Chat) {
+                h.state.chat_pending = false
+                h.state.chat_messages.push(ChatMessage { role: "assistant", content: "Fetch failed: ${err}" })
+                let next = web.View.new<Msg>()
+                draw(h.state, mut next)
+                let n = h.commit(move next, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.Wizard) {
+                h.state.wizard_pending = false
+                let next = web.View.new<Msg>()
+                draw(h.state, mut next)
+                let n = h.commit(move next, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.StateLoad) {
+                // Mark as loaded even on error — don't block the UI
+                h.state.state_loaded = true
+                let next = web.View.new<Msg>()
+                draw(h.state, mut next)
+                let n = h.commit(move next, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.StateSave) {
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return 0u32
+            }
+        }
+        _ => {}
+    }
+    // Unknown event — just put the host back
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    0u32
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+/// Self-test entry: call `root` with flag 0x4257_4f50 ("BWOP") to exercise
+/// open/mount/event/flush/close without a browser.
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 4096] = [0u8; 4096]
+        let h = bw_open(empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

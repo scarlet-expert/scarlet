@@ -1,0 +1,5 @@
+# Browser test artifacts (playwright-cli)
+.playwright-cli/
+# Machine-local configuration (copy .env.example to .env)
+.env
+.DS_Store

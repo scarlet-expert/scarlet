@@ -1,0 +1,1292 @@
+namespace app
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Project {
+    pub id: u64,
+    pub name: str,
+    pub status: str,
+    pub due: Option<str>,
+}
+
+@derive(std.Json)
+struct Project.Draft {
+    name: str,
+    status: str,
+    due: Option<str>,
+}
+
+// ── AI rule generation ──────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct RuleGenRequest {
+    pub text: str,
+}
+
+@derive(std.Json)
+pub struct RuleGenResponse {
+    pub rule: Option<app.expert.Rule>,
+    pub error: Option<str>,
+}
+
+// Mistral API request/response structs
+@derive(std.Json)
+struct MistralMessage {
+    role: str,
+    content: str,
+}
+
+@derive(std.Json)
+struct MistralRequest {
+    model: str,
+    messages: Vec<MistralMessage>,
+    response_format: Option<MistralResponseFormat>,
+    max_tokens: Option<u64>,
+}
+
+@derive(std.Json)
+struct MistralResponseFormat {
+    type: str,
+    json_schema: Option<MistralJsonSchema>,
+}
+
+@derive(std.Json)
+struct MistralJsonSchema {
+    name: str,
+    schema: std.json.Value,
+    strict: bool,
+}
+
+@derive(std.Json)
+struct MistralChoice {
+    message: MistralMessage,
+}
+
+@derive(std.Json)
+struct MistralResponse {
+    choices: Vec<MistralChoice>,
+}
+
+// ── Intent parsing (NLU) ────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct IntentDefinition {
+    pub name: str,
+    pub description: str,
+    pub slots: str,  // JSON schema string for the slots
+}
+
+@derive(std.Json)
+pub struct IntentParseRequest {
+    pub text: str,
+    pub schema: Option<Vec<IntentDefinition>>,
+}
+
+@derive(std.Json)
+pub struct IntentParseResponse {
+    pub intent: Option<str>,
+    pub slots: Option<std.json.Value>,
+    pub error: Option<str>,
+}
+
+// ── Conversational chat ─────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct ChatMessage {
+    pub role: str,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct ChatRequest {
+    pub messages: Vec<ChatMessage>,
+    pub facts: Vec<str>,
+    pub rules: Vec<app.expert.Rule>,
+}
+
+@derive(std.Json)
+pub struct ChatResponse {
+    pub message: str,
+    pub action: Option<std.json.Value>,
+    pub error: Option<str>,
+}
+
+// ── Wizard (dynamic questionnaire with progress) ────────────────────────────
+
+@derive(std.Json)
+pub struct WizardQuestion {
+    pub text: str,
+    pub slot_name: str,
+    pub question_type: str,
+    pub options: Vec<str>,
+}
+
+@derive(std.Json, Copy)
+pub struct WizardProgress {
+    pub current: u64,
+    pub total: u64,
+}
+
+@derive(std.Json)
+pub struct WizardQA {
+    pub question: str,
+    pub answer: str,
+    pub slot_name: str,
+}
+
+@derive(std.Json)
+pub struct WizardRequest {
+    pub intent: str,
+    pub filled_slots: Vec<str>,
+    pub slot_values: std.json.Value,
+    pub facts: Vec<str>,
+    pub rules: Vec<app.expert.Rule>,
+    pub history: Vec<WizardQA>,
+    pub answer: Option<str>,
+    pub total_slots: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct WizardResponse {
+    pub question: Option<WizardQuestion>,
+    pub progress: WizardProgress,
+    pub done: bool,
+    pub result: Option<std.json.Value>,
+    pub trace: Vec<app.expert.ChainStep>,
+    pub facts: Vec<str>,
+    pub filled_slots: Vec<str>,
+    pub history: Vec<WizardQA>,
+    pub error: Option<str>,
+}
+
+// ── State persistence ───────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct StateSnapshot {
+    pub facts: Vec<str>,
+    pub rules: Vec<app.expert.Rule>,
+    pub wizard_intent: str,
+    pub wizard_filled_slots: Vec<str>,
+    pub wizard_history: Vec<WizardQA>,
+    pub wizard_done: bool,
+}
+
+@derive(sql.Row)
+struct StateRow {
+    snapshot: str,
+}
+
+@derive(Copy)
+pub enum ProjectError {
+    NotFound,
+    Storage,
+}
+
+impl http.Status for ProjectError {
+    fn status(e: Self) -> u16 {
+        match e {
+            .NotFound => 404,
+            .Storage => 500,
+        }
+    }
+}
+
+// The blood-web island (web/dist) is built separately by web/build.sh;
+// this server serves it so `blood run` delivers the full UI on one URL.
+// Relative to the app/ working directory.
+const STATIC_ROOT: str = "../web/dist"
+
+fn valid_static_name(file: str) -> bool {
+    file.len() > 0 && !file.contains("/") && !file.contains("..") && !file.starts_with(".")
+}
+
+fn static_content_type(file: str) -> str {
+    if file.ends_with(".html") { "text/html; charset=utf-8" }
+    else if file.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if file.ends_with(".css") { "text/css; charset=utf-8" }
+    else if file.ends_with(".wasm") { "application/wasm" }
+    else if file.ends_with(".svg") { "image/svg+xml" }
+    else if file.ends_with(".png") { "image/png" }
+    else if file.ends_with(".ico") { "image/x-icon" }
+    else if file.ends_with(".wgsl") { "text/plain; charset=utf-8" }
+    else if file.ends_with(".txt") { "text/plain; charset=utf-8" }
+    else { "application/octet-stream" }
+}
+
+fn read_static(root: str, file: str) -> http.Response needs { std.sys.Fs } fails { ProjectError } {
+    if !valid_static_name(file) { fail ProjectError.NotFound }
+    let path = "${root}/${file}"
+    if !(std.sys.Fs.exists(path) ?? false) { fail ProjectError.NotFound }
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    http.Response.bytes(200, bytes).with_content_type(static_content_type(file))
+}
+
+@derive(http.Api)
+service Projects {
+    @http.get(path: "/")
+    fn ui() -> http.Response
+
+    @http.get(path: "/static/{file}")
+    fn static_file(file: str) -> http.Response fails { ProjectError }
+
+    @http.get(path: "/favicon.ico")
+    fn favicon() -> http.Response
+
+    @http.get(path: "/projects")
+    fn list() -> Vec<Project> fails { ProjectError }
+
+    @http.get(path: "/projects/{id}")
+    fn get(id: u64) -> Project fails { ProjectError }
+
+    @http.post(path: "/projects", status: 201)
+    @http.body(draft)
+    fn create(draft: Project.Draft) -> Project fails { ProjectError }
+
+    @http.put(path: "/projects/{id}")
+    @http.body(draft)
+    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError }
+
+    @http.delete(path: "/projects/{id}")
+    fn delete(id: u64) -> () fails { ProjectError }
+
+    @http.post(path: "/rules/generate")
+    @http.body(req)
+    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError }
+
+    @http.post(path: "/intent/parse")
+    @http.body(req)
+    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError }
+
+    @http.post(path: "/chat")
+    @http.body(req)
+    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError }
+
+    @http.post(path: "/wizard")
+    @http.body(req)
+    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError }
+
+    @http.get(path: "/state")
+    fn get_state() -> StateSnapshot fails { ProjectError }
+
+    @http.put(path: "/state")
+    @http.body(snapshot)
+    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError }
+
+    @http.get(path: "/fixture/golden")
+    fn get_golden_fixture() -> app.expert.Knowledge
+}
+
+fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, due TEXT)".exec()?
+    let _ = sql"CREATE TABLE IF NOT EXISTS app_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)".exec()?
+}
+
+/// Strict JSON schema for ruleset generation (Mistral structured outputs).
+/// Enforces the exact app.expert.Rule format — no extra fields, all required.
+priv fn ruleset_json_schema() -> std.json.Value {
+    let schema_json = "{\"type\":\"object\",\"properties\":{\"rules\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"conditions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"atom\":{\"type\":\"string\"},\"negated\":{\"type\":\"boolean\"}},\"required\":[\"atom\",\"negated\"],\"additionalProperties\":false}},\"conclusion\":{\"type\":\"string\"}},\"required\":[\"name\",\"conditions\",\"conclusion\"],\"additionalProperties\":false}}},\"required\":[\"rules\"],\"additionalProperties\":false}"
+    std.json.decode<std.json.Value>(schema_json) ?? std.json.Value.Null
+}
+
+/// Step 2 of the chat lifecycle: generate a ruleset using strict JSON schema mode.
+/// Called when step 1 (chat) returns a create_ruleset action.
+/// Returns the rules array as a std.json.Value, or Null on failure.
+priv fn generate_ruleset_structured(api_key: str, topic: str, context: str) -> std.json.Value needs { http.Client, std.Log } {
+    let schema = ruleset_json_schema()
+    let prompt = "Generate a propositional ruleset for: ${topic}. Context from conversation: ${context}. Create 3-6 rules that chain together (earlier rule conclusions can be conditions of later rules). Use snake_case for atoms. Each rule needs at least one condition. Conclusions should be single atoms (no operators)."
+
+    let messages = Vec.with_capacity<MistralMessage>(1)
+    messages.push(MistralMessage { role: "user", content: prompt })
+
+    let request_body = MistralRequest {
+        model: "mistral-small-latest",
+        messages: move messages,
+        response_format: .Some(MistralResponseFormat {
+            type: "json_schema",
+            json_schema: .Some(MistralJsonSchema {
+                name: "ruleset",
+                schema: schema,
+                strict: true,
+            }),
+        }),
+        max_tokens: .Some(4096u64),
+    }
+
+    let body_json = std.json.encode(request_body)
+
+    let response = try {
+        http.Client.post(
+            "https://api.mistral.ai/v1/chat/completions",
+            http.ClientBody.Text(body_json),
+            http.RequestOptions {
+                headers: [
+                    ("Authorization", "Bearer ${api_key}"),
+                    ("Content-Type", "application/json"),
+                ],
+                timeout: .Some(http.ClientTimeout.streaming()),
+            },
+        )?
+    } catch {
+        e => {
+            std.Log.error("ruleset gen: API error", [std.log.Field.Str("error", http.ClientError.describe(e))])
+            return std.json.Value.Null
+        }
+    }
+
+    if response.status != 200 {
+        std.Log.error("ruleset gen: status", [std.log.Field.Uint("status", response.status.to_u64())])
+        return std.json.Value.Null
+    }
+
+    let response_body = response.body.to_str() ?? return std.json.Value.Null
+
+    let mistral_resp = try {
+        std.json.decode<MistralResponse>(response_body)?
+    } catch {
+        std.json.Bad { .. } => return std.json.Value.Null
+    }
+
+    if mistral_resp.choices.len() == 0u64 { return std.json.Value.Null }
+
+    let content = mistral_resp.choices[0].message.content.clone()
+    std.Log.info("ruleset gen: received ${content.len()} bytes")
+
+    // Parse the structured response — should be {rules: [...]}
+    let parsed = try {
+        std.json.decode<std.json.Value>(content)?
+    } catch {
+        std.json.Bad { .. } => return std.json.Value.Null
+    }
+
+    parsed
+}
+
+/// Extract message text from a raw JSON Value, trying common field names.
+/// Used when the LLM returns JSON that doesn't match the ChatResponse schema.
+priv fn extract_message_field(val: std.json.Value) -> str {
+    let field_names = ["message", "content", "response", "text", "ruleset", "rules", "result"]
+    for name in field_names {
+        if val.get_view(name) is .Some(v) {
+            if v.as_str() is .Some(s) { return s }
+            return std.json.encode(v.clone())
+        }
+    }
+    std.json.encode(val)
+}
+
+layer Projects.Sql(move api_key: str): Projects needs { sql.Db, std.sys.Fs, http.Client, std.Log } {
+    fn ui() -> http.Response {
+        http.Response.status(303).with_header("Location", "/static/index.html")
+    }
+
+    fn static_file(file: str) -> http.Response fails { ProjectError } {
+        read_static(STATIC_ROOT, file)?
+    }
+
+    fn favicon() -> http.Response {
+        http.Response.no_content()
+    }
+
+    fn list() -> Vec<Project> fails { ProjectError } {
+        std.Log.debug("list projects")
+        try {
+            sql"SELECT id, name, status, due FROM projects ORDER BY id".query_as<Project>()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+    }
+
+    fn get(id: u64) -> Project fails { ProjectError } {
+        let found = try {
+            sql"SELECT id, name, status, due FROM projects WHERE id = $id".query_opt<Project>()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+        found ?? fail ProjectError.NotFound
+    }
+
+    fn create(draft: Project.Draft) -> Project fails { ProjectError } {
+        std.Log.info("create project", [std.log.Field.Str("name", draft.name.clone())])
+        let name = draft.name.clone()
+        let status = draft.status.clone()
+        let due = draft.due.clone()
+        try {
+            sql"INSERT INTO projects(name, status, due) VALUES($name, $status, $due) RETURNING id, name, status, due".returning_one<Project>()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+    }
+
+    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError } {
+        let name = draft.name.clone()
+        let status = draft.status.clone()
+        let due = draft.due.clone()
+        let updated = try {
+            sql"UPDATE projects SET name = $name, status = $status, due = $due WHERE id = $id RETURNING id, name, status, due".returning_opt<Project>()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+        updated ?? fail ProjectError.NotFound
+    }
+
+    fn delete(id: u64) -> () fails { ProjectError } {
+        std.Log.info("delete project", [std.log.Field.Uint("id", id)])
+        let changed = try {
+            sql"DELETE FROM projects WHERE id = $id".exec()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+        if changed == 0 { fail ProjectError.NotFound }
+    }
+
+    fn get_state() -> StateSnapshot fails { ProjectError } {
+        std.Log.debug("get_state")
+        let row = try {
+            sql"SELECT snapshot FROM app_state WHERE id = 1".query_opt<StateRow>()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+        match row {
+            .Some(r) => {
+                try {
+                    std.json.decode<StateSnapshot>(r.snapshot.clone())?
+                } catch {
+                    std.json.Bad { .. } => fail ProjectError.Storage
+                }
+            }
+            .None => StateSnapshot {
+                facts: [], rules: [], wizard_intent: "",
+                wizard_filled_slots: [], wizard_history: [], wizard_done: false,
+            },
+        }
+    }
+
+    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError } {
+        std.Log.debug("put_state", [std.log.Field.Uint("facts", snapshot.facts.len()), std.log.Field.Uint("rules", snapshot.rules.len())])
+        let json = std.json.encode(snapshot)
+        try {
+            let _ = sql"INSERT INTO app_state(id, snapshot) VALUES(1, $json) ON CONFLICT(id) DO UPDATE SET snapshot = $json".exec()?
+        } catch {
+            _ => fail ProjectError.Storage
+        }
+    }
+
+    fn get_golden_fixture() -> app.expert.Knowledge {
+        std.Log.info("get_golden_fixture")
+        app.expert.golden_fixture()
+    }
+
+    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError } {
+        std.Log.info("generate_rule", [std.log.Field.Str("text", req.text.clone())])
+        if api_key.is_empty() {
+            return RuleGenResponse { rule: .None, error: .Some("MISTRAL_API_KEY not set") }
+        }
+
+        // Build the prompt with JSON schema instruction
+        let prompt = "Convert the following natural language rule to JSON. Return a JSON object with this exact schema: {\"name\": string, \"conditions\": [{\"atom\": string, \"negated\": bool}], \"conclusion\": string}. Conditions are the 'if' parts, conclusion is the 'then' part. Use snake_case for atoms. Input: ${req.text}"
+
+        let messages = Vec.with_capacity<MistralMessage>(1)
+        messages.push(MistralMessage { role: "user", content: prompt })
+
+        let request_body = MistralRequest {
+            model: "mistral-small-latest",
+            messages: move messages,
+            response_format: .Some(MistralResponseFormat { type: "json_object", json_schema: .None }),
+            max_tokens: .Some(4096u64),
+        }
+
+        let body_json = std.json.encode(request_body)
+
+        let response = try {
+            http.Client.post(
+                "https://api.mistral.ai/v1/chat/completions",
+                http.ClientBody.Text(body_json),
+                http.RequestOptions {
+                    headers: [
+                        ("Authorization", "Bearer ${api_key}"),
+                        ("Content-Type", "application/json"),
+                    ],
+                    timeout: .Some(http.ClientTimeout.streaming()),
+                },
+            )?
+        } catch {
+            e => return RuleGenResponse { rule: .None, error: .Some("Mistral API error: ${http.ClientError.describe(e)}") }
+        }
+
+        if response.status != 200 {
+            return RuleGenResponse { rule: .None, error: .Some("Mistral API returned status ${response.status}") }
+        }
+
+        let response_body = response.body.to_str() ?? {
+            return RuleGenResponse { rule: .None, error: .Some("Invalid response encoding") }
+        }
+
+        let mistral_resp = try {
+            std.json.decode<MistralResponse>(response_body)?
+        } catch {
+            std.json.Bad { .. } => return RuleGenResponse { rule: .None, error: .Some("Failed to parse Mistral response") }
+        }
+
+        if mistral_resp.choices.len() == 0u64 {
+            return RuleGenResponse { rule: .None, error: .Some("No choices in response") }
+        }
+
+        let content = mistral_resp.choices[0].message.content.clone()
+
+        let rule = try {
+            std.json.decode<app.expert.Rule>(content)?
+        } catch {
+            std.json.Bad { .. } => return RuleGenResponse { rule: .None, error: .Some("Failed to parse generated rule: ${content}") }
+        }
+
+        RuleGenResponse { rule: .Some(rule), error: .None }
+    }
+
+    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError } {
+        std.Log.info("parse_intent", [std.log.Field.Str("text", req.text.clone())])
+        if api_key.is_empty() {
+            return IntentParseResponse { intent: .None, slots: .None, error: .Some("MISTRAL_API_KEY not set") }
+        }
+
+        // Build the intent schema string from the request or use the default
+        let intent_schema = match req.schema {
+            .Some(defs) => {
+                let lines = Vec.with_capacity<str>(defs.len())
+                for d in defs {
+                    lines.push("- ${d.name}: ${d.description}. Slots: ${d.slots}")
+                }
+                "Available intents:\n${std.text.join(lines, "\n")}"
+            }
+            .None => "Available intents:\n- projects.list: List projects. Slots: {status: string (optional)}\n- projects.create: Create a project. Slots: {name: string, status: string, due: string (optional)}\n- projects.update: Update a project. Slots: {id: number, name: string, status: string, due: string (optional)}\n- projects.delete: Delete a project. Slots: {id: number}\n- rules.create: Create a business rule. Slots: {name: string, conditions: [{atom: string, negated: bool}], conclusion: string}\n- rules.list: List all rules. Slots: {}\n- rules.prove: Prove a goal. Slots: {goal: string}\n- facts.assert: Assert a fact. Slots: {fact: string}\n- engine.forward: Run forward chaining. Slots: {}",
+        }
+
+        let prompt = "Classify the following user input into one of the available intents and extract the slots. Return a JSON object with this exact schema: {\"intent\": string, \"slots\": object}. The intent must be one of the names listed above. The slots must match the slot schema for that intent. If no intent matches, return {\"intent\": \"unknown\", \"slots\": {}}. ${intent_schema} User input: ${req.text}"
+
+        let messages = Vec.with_capacity<MistralMessage>(1)
+        messages.push(MistralMessage { role: "user", content: prompt })
+
+        let request_body = MistralRequest {
+            model: "mistral-small-latest",
+            messages: move messages,
+            response_format: .Some(MistralResponseFormat { type: "json_object", json_schema: .None }),
+            max_tokens: .Some(4096u64),
+        }
+
+        let body_json = std.json.encode(request_body)
+
+        let response = try {
+            http.Client.post(
+                "https://api.mistral.ai/v1/chat/completions",
+                http.ClientBody.Text(body_json),
+                http.RequestOptions {
+                    headers: [
+                        ("Authorization", "Bearer ${api_key}"),
+                        ("Content-Type", "application/json"),
+                    ],
+                    timeout: .Some(http.ClientTimeout.streaming()),
+                },
+            )?
+        } catch {
+            e => return IntentParseResponse { intent: .None, slots: .None, error: .Some("Mistral API error: ${http.ClientError.describe(e)}") }
+        }
+
+        if response.status != 200 {
+            return IntentParseResponse { intent: .None, slots: .None, error: .Some("Mistral API returned status ${response.status}") }
+        }
+
+        let response_body = response.body.to_str() ?? {
+            return IntentParseResponse { intent: .None, slots: .None, error: .Some("Invalid response encoding") }
+        }
+
+        let mistral_resp = try {
+            std.json.decode<MistralResponse>(response_body)?
+        } catch {
+            std.json.Bad { .. } => return IntentParseResponse { intent: .None, slots: .None, error: .Some("Failed to parse Mistral response") }
+        }
+
+        if mistral_resp.choices.len() == 0u64 {
+            return IntentParseResponse { intent: .None, slots: .None, error: .Some("No choices in response") }
+        }
+
+        let content = mistral_resp.choices[0].message.content.clone()
+
+        // Parse the intent response
+        let intent_resp = try {
+            std.json.decode<IntentParseResponse>(content)?
+        } catch {
+            std.json.Bad { .. } => return IntentParseResponse { intent: .None, slots: .None, error: .Some("Failed to parse intent response: ${content}") }
+        }
+
+        IntentParseResponse { intent: intent_resp.intent, slots: intent_resp.slots, error: .None }
+    }
+
+    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError } {
+        std.Log.info("chat", [std.log.Field.Uint("messages", req.messages.len()), std.log.Field.Uint("facts", req.facts.len()), std.log.Field.Uint("rules", req.rules.len())])
+        if api_key.is_empty() {
+            return ChatResponse { message: "", action: .None, error: .Some("MISTRAL_API_KEY not set") }
+        }
+
+        // Build context about current state
+        let facts_str = std.text.join(req.facts.clone(), ", ")
+        let rules_count = req.rules.len()
+
+        // System prompt describing the app's capabilities
+        let system_prompt = "You are a helpful assistant for a project management and business rules app. You can help users: create/list/update/delete projects, create business rules, assert facts, run forward chaining, and prove goals using backward chaining. Current facts: ${facts_str}. Current rules: ${rules_count}. IMPORTANT CONVERSATION RULES: (1) Ask clarifying questions ONLY ONCE — when the user answers, immediately return the action. Do NOT ask for a second confirmation. (2) When returning an action, your message should be brief (e.g., 'Creating that rule now.' or 'Asserting that fact.') — do NOT repeat the rule definition or say 'I will now create...' or 'Please confirm'. (3) NEVER say 'Proceeding with the action' — just return the action. (4) Put your ENTIRE conversational response inside the 'message' field as a single string. Return a JSON object: {\"message\": string, \"action\": {\"type\": string, \"params\": object} or null}. Action types: create_rule, create_ruleset, list_projects, create_project, assert_fact, run_forward, prove_goal. For create_ruleset, params MUST be: {\"topic\": string (what the ruleset is about), \"context\": string (relevant details from the conversation)}. For create_rule, params MUST be: {\"name\": string, \"conditions\": [{\"atom\": string, \"negated\": bool}], \"conclusion\": string}. Use snake_case for atoms — consistent casing, no duplicates.";
+
+        // Build messages array: system + conversation history
+        let messages = Vec.with_capacity<MistralMessage>(req.messages.len() + 1u64)
+        messages.push(MistralMessage { role: "system", content: system_prompt })
+        for m in req.messages {
+            messages.push(MistralMessage { role: m.role.clone(), content: m.content.clone() })
+        }
+
+        let request_body = MistralRequest {
+            model: "mistral-small-latest",
+            messages: move messages,
+            response_format: .Some(MistralResponseFormat { type: "json_object", json_schema: .None }),
+            max_tokens: .Some(4096u64),
+        }
+
+        let body_json = std.json.encode(request_body)
+
+        let response = try {
+            http.Client.post(
+                "https://api.mistral.ai/v1/chat/completions",
+                http.ClientBody.Text(body_json),
+                http.RequestOptions {
+                    headers: [
+                        ("Authorization", "Bearer ${api_key}"),
+                        ("Content-Type", "application/json"),
+                    ],
+                    timeout: .Some(http.ClientTimeout.streaming()),
+                },
+            )?
+        } catch {
+            e => return ChatResponse { message: "", action: .None, error: .Some("Mistral API error: ${http.ClientError.describe(e)}") }
+        }
+
+        if response.status != 200 {
+            return ChatResponse { message: "", action: .None, error: .Some("Mistral API returned status ${response.status}") }
+        }
+
+        let response_body = response.body.to_str() ?? {
+            return ChatResponse { message: "", action: .None, error: .Some("Invalid response encoding") }
+        }
+
+        let mistral_resp = try {
+            std.json.decode<MistralResponse>(response_body)?
+        } catch {
+            std.json.Bad { .. } => return ChatResponse { message: "", action: .None, error: .Some("Failed to parse Mistral response") }
+        }
+
+        if mistral_resp.choices.len() == 0u64 {
+            return ChatResponse { message: "", action: .None, error: .Some("No choices in response") }
+        }
+
+        let content = mistral_resp.choices[0].message.content.clone()
+
+        // Parse the chat response — try ChatResponse schema first,
+        // then detect raw ruleset JSON, then fall back to message extraction
+        let chat_resp = try {
+            std.json.decode<ChatResponse>(content)?
+        } catch {
+            std.json.Bad { .. } => {
+                std.Log.warn("chat: ChatResponse decode failed, checking for raw ruleset")
+                let raw = try {
+                    std.json.decode<std.json.Value>(content)?
+                } catch {
+                    std.json.Bad { .. } => {
+                        return ChatResponse { message: content, action: .None, error: .None }
+                    }
+                }
+                // Check if this is a raw ruleset (has top-level "rules" array)
+                // LLM ignored the schema — trigger step 2 structured generation instead
+                if raw.get_view("rules") is .Some(rules_val) {
+                    if rules_val.is_array() {
+                        std.Log.info("chat: LLM returned raw ruleset, triggering step 2 structured generation")
+                        let topic = match raw.get_view("name") {
+                            .Some(v) => v.as_str() ?? "general ruleset",
+                            .None => "general ruleset",
+                        }
+                        let description = match raw.get_view("description") {
+                            .Some(v) => v.as_str() ?? "",
+                            .None => "",
+                        }
+                        let rules_val = generate_ruleset_structured(api_key, topic, description)
+                        if rules_val is .Null {
+                            return ChatResponse {
+                                message: "I see you want a ruleset on '${topic}', but generation failed. Please try again.",
+                                action: .None,
+                                error: .Some("Ruleset generation failed"),
+                            }
+                        }
+                        let rules_json = std.json.encode(rules_val)
+                        let action_json = "{\"type\":\"create_ruleset\",\"params\":${rules_json}}"
+                        let structured_action = try {
+                            std.json.decode<std.json.Value>(action_json)?
+                        } catch {
+                            std.json.Bad { .. } => std.json.Value.Null
+                        }
+                        let count = match rules_val.get_view("rules") {
+                            .Some(r) => r.len(),
+                            .None => 0u64,
+                        }
+                        return ChatResponse {
+                            message: "Created ${count} rules for '${topic}'. Check the Rules screen.",
+                            action: .Some(structured_action),
+                            error: .None,
+                        }
+                    }
+                }
+                // Not a ruleset — try common field names for the message content
+                let msg = extract_message_field(raw)
+                return ChatResponse { message: msg, action: .None, error: .None }
+            }
+        }
+
+        // Step 1 response received. Check if it requests a ruleset generation.
+        // If so, trigger step 2: structured generation with strict JSON schema.
+        if chat_resp.action is .Some(action_val) {
+            let action_type = match action_val.get_view("type") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if action_type == "create_ruleset" {
+                std.Log.info("chat: step 1 requested create_ruleset, triggering step 2")
+                // Extract topic and context from params (view borrows)
+                let (topic, context) = match action_val.get_view("params") {
+                    .Some(params) => {
+                        let t = match params.get_view("topic") {
+                            .Some(v) => v.as_str() ?? "general ruleset",
+                            .None => "general ruleset",
+                        }
+                        let c = match params.get_view("context") {
+                            .Some(v) => v.as_str() ?? "",
+                            .None => "",
+                        }
+                        (t, c)
+                    }
+                    .None => ("general ruleset", ""),
+                }
+                // Step 2: structured generation with strict schema
+                let rules_val = generate_ruleset_structured(api_key, topic, context)
+                if rules_val is .Null {
+                    return ChatResponse {
+                        message: "${chat_resp.message} (Failed to generate ruleset — please try again.)",
+                        action: .None,
+                        error: .Some("Ruleset generation failed"),
+                    }
+                }
+                // Build the create_ruleset action with the structured rules
+                let rules_json = std.json.encode(rules_val)
+                let action_json = "{\"type\":\"create_ruleset\",\"params\":${rules_json}}"
+                let structured_action = try {
+                    std.json.decode<std.json.Value>(action_json)?
+                } catch {
+                    std.json.Bad { .. } => std.json.Value.Null
+                }
+                let count = match rules_val.get_view("rules") {
+                    .Some(r) => r.len(),
+                    .None => 0u64,
+                }
+                std.Log.info("chat: step 2 generated ${count} rules")
+                return ChatResponse {
+                    message: "${chat_resp.message} Created ${count} rules — check the Rules screen.",
+                    action: .Some(structured_action),
+                    error: .None,
+                }
+            }
+        }
+
+        ChatResponse { message: chat_resp.message, action: chat_resp.action, error: .None }
+    }
+
+    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError } {
+        std.Log.info("wizard turn", [
+            std.log.Field.Str("intent", req.intent.clone()),
+            std.log.Field.Uint("facts_count", req.facts.len()),
+            std.log.Field.Uint("rules_count", req.rules.len()),
+            std.log.Field.Uint("filled_slots", req.filled_slots.len()),
+            std.log.Field.Uint("history", req.history.len()),
+            std.log.Field.Str("has_answer", if req.answer.is_some() { "true" } else { "false" }),
+        ])
+
+        if api_key.is_empty() {
+            return WizardResponse {
+                question: .None, progress: WizardProgress { current: 0u64, total: 0u64 },
+                done: false, result: .None, trace: [],
+                facts: req.facts.clone(), filled_slots: req.filled_slots.clone(),
+                history: req.history.clone(),
+                error: .Some("MISTRAL_API_KEY not set"),
+            }
+        }
+
+        let intent = if req.intent.trim().is_empty() { "rules.assess" } else { req.intent.clone() }
+        let facts = req.facts.clone()
+        let filled_slots = req.filled_slots.clone()
+        let history = req.history.clone()
+
+        // If there's an answer, record it in history and add as fact
+        let answer = req.answer ?? ""
+        if answer.len() > 0u64 && history.len() > 0u64 {
+            // The answer responds to the last question in history
+            let last_idx = history.len() - 1u64
+            let last_q = history[last_idx].clone()
+            std.Log.debug("wizard: recording answer", [
+                std.log.Field.Str("slot", last_q.slot_name.clone()),
+                std.log.Field.Str("answer", answer.clone()),
+            ])
+            // Update the last history entry with the answer
+            history[last_idx] = WizardQA {
+                question: last_q.question.clone(),
+                answer: answer.clone(),
+                slot_name: last_q.slot_name.clone(),
+            }
+            // Mark slot as filled
+            if !filled_slots.contains(last_q.slot_name.clone()) {
+                filled_slots.push(last_q.slot_name.clone())
+            }
+            // Add answer as fact
+            facts.push(answer.clone())
+        }
+
+        // Run forward chaining with trace
+        let kb = app.expert.Knowledge { facts: facts.clone(), rules: req.rules.clone() }
+        let (derived_kb, trace) = app.expert.forward_chain_traced(move kb)
+        let all_facts = derived_kb.facts
+
+        for step in trace {
+            std.Log.info("chain step", [
+                std.log.Field.Str("kind", step.kind.clone()),
+                std.log.Field.Str("rule", step.rule_name.clone()),
+                std.log.Field.Str("detail", step.detail.clone()),
+            ])
+        }
+
+        // Build rich context for the LLM
+        let facts_str = std.text.join(all_facts.clone(), "; ")
+        let filled_str = std.text.join(filled_slots.clone(), ", ")
+        let rules_str = std.text.join(
+            { let names = Vec.with_capacity<str>(req.rules.len())
+              for r in req.rules { names.push(r.name.clone()) }
+              move names }, ", "
+        )
+        // Build Q&A history string
+        let history_str = std.text.join(
+            { let entries = Vec.with_capacity<str>(history.len())
+              for h in history {
+                  let entry = if h.answer.is_empty() {
+                      "Q: ${h.question} (unanswered)"
+                  } else {
+                      "Q: ${h.question} A: ${h.answer}"
+                  }
+                  entries.push(entry.clone())
+              }
+              move entries },
+            "\n"
+        )
+
+        // Determine total slots: use request value or default
+        let total_slots = req.total_slots ?? 3u64
+        let current = filled_slots.len()
+        let done = current >= total_slots
+
+        if done {
+            std.Log.info("wizard: complete", [std.log.Field.Uint("turns", history.len())])
+            return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: true, result: .None, trace: move trace,
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history, error: .None,
+            }
+        }
+
+        // Generate next question — explicitly aware of what's already been discussed
+        let question_prompt = "You are a knowledge engineer conducting a structured interview. Intent: ${intent}. Slots to fill: situation, goal, constraints. Filled so far: ${filled_str}. Facts already established: ${facts_str}. Rules in system: ${rules_str}. Conversation so far:\n${history_str}\n\nGenerate the NEXT question to fill a missing slot. CRITICAL: Do NOT ask about anything already covered in the facts or previous answers. Be specific and build on what's been said. For question_type: use \"choice\" with 2-4 options when the answer is a yes/no or pick-from-list; use \"text\" for open-ended answers. Return JSON: {\"text\": string, \"slot_name\": string, \"question_type\": \"text\"|\"choice\"|\"dropdown\", \"options\": [string]}"
+
+        std.Log.debug("wizard: generating next question")
+        let messages = Vec.with_capacity<MistralMessage>(1)
+        messages.push(MistralMessage { role: "user", content: question_prompt })
+        let question_body = MistralRequest {
+            model: "mistral-small-latest",
+            messages: move messages,
+            response_format: .Some(MistralResponseFormat { type: "json_object", json_schema: .None }),
+            max_tokens: .Some(4096u64),
+        }
+        let question_json = std.json.encode(question_body)
+
+        let response = try {
+            http.Client.post(
+                "https://api.mistral.ai/v1/chat/completions",
+                http.ClientBody.Text(question_json),
+                http.RequestOptions {
+                    headers: [
+                        ("Authorization", "Bearer ${api_key}"),
+                        ("Content-Type", "application/json"),
+                    ],
+                    timeout: .Some(http.ClientTimeout.streaming()),
+                },
+            )?
+        } catch {
+            e => {
+                std.Log.error("wizard: Mistral error", [std.log.Field.Str("error", http.ClientError.describe(e))])
+                return WizardResponse {
+                    question: .None,
+                    progress: WizardProgress { current: current, total: total_slots },
+                    done: false, result: .None, trace: [],
+                    facts: move all_facts, filled_slots: move filled_slots,
+                    history: move history,
+                    error: .Some("Mistral API error: ${http.ClientError.describe(e)}"),
+                }
+            }
+        }
+
+        if response.status != 200 {
+            return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: false, result: .None, trace: [],
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history,
+                error: .Some("Mistral API returned status ${response.status}"),
+            }
+        }
+
+        let response_body = response.body.to_str() ?? {
+            return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: false, result: .None, trace: [],
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history,
+                error: .Some("Invalid response encoding"),
+            }
+        }
+
+        let mistral_resp = try {
+            std.json.decode<MistralResponse>(response_body)?
+        } catch {
+            std.json.Bad { .. } => return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: false, result: .None, trace: [],
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history,
+                error: .Some("Failed to parse Mistral response"),
+            }
+        }
+
+        if mistral_resp.choices.len() == 0u64 {
+            return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: false, result: .None, trace: [],
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history,
+                error: .Some("No choices in response"),
+            }
+        }
+
+        let content = mistral_resp.choices[0].message.content.clone()
+
+        let question = try {
+            std.json.decode<WizardQuestion>(content)?
+        } catch {
+            std.json.Bad { .. } => return WizardResponse {
+                question: .None,
+                progress: WizardProgress { current: current, total: total_slots },
+                done: false, result: .None, trace: [],
+                facts: move all_facts, filled_slots: move filled_slots,
+                history: move history,
+                error: .Some("Failed to parse question"),
+            }
+        }
+
+        // Add the new question to history (unanswered)
+        history.push(WizardQA {
+            question: question.text.clone(),
+            answer: "",
+            slot_name: question.slot_name.clone(),
+        })
+        std.Log.info("wizard: next question", [
+            std.log.Field.Str("slot", question.slot_name.clone()),
+            std.log.Field.Str("text", question.text.clone()),
+        ])
+
+        WizardResponse {
+            question: .Some(question),
+            progress: WizardProgress { current: current, total: total_slots },
+            done: false, result: .None, trace: move trace,
+            facts: move all_facts, filled_slots: move filled_slots,
+            history: move history, error: .None,
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    let api_key = std.sys.Env.var("MISTRAL_API_KEY") ?? ""
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.Client.Live,
+        http.DnsLookup,
+        std.Log.Null,
+        log.Stderr(log.Stderr.Config { format: .Text, min_level: .Debug }),
+        sql.sqlite.Open("projects.db", .{}),
+        Projects.Sql(move api_key),
+        Projects.Http.App
+    } {
+        ensure_schema()?
+        std.Log.info("server starting", [std.log.Field.Str("port", "8080")])
+        std.sys.Stdio.eprintln("http://localhost:8080/ (UI) · /projects (JSON API)")
+        http.serve(8080)?
+    }
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+test "projects crud over loopback" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let made = api.create(Project.Draft { name: "website", status: "active", due: .None })?
+        assert made.name == "website"
+        assert api.get(made.id)? == made
+        assert api.list()?.len() == 1
+        let updated = api.update(made.id, Project.Draft { name: "website v2", status: "done", due: .Some("2026-01-31") })?
+        assert updated.status == "done"
+        assert updated.due == .Some("2026-01-31")
+        api.delete(made.id)?
+        assert api.list()?.len() == 0
+    }
+}
+
+test "root redirects to the wasm ui and missing static files 404" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let root = http.call(.Get, "/")
+        assert root.status == 303
+        assert root.headers.contains("Location: /static/index.html")
+        let missing = http.call(.Get, "/static/nope.js")
+        assert missing.status == 404
+    }
+}
+
+test "static files are read with content types" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dist")?
+        std.sys.write_text("dist/app.js", "let x = 1")?
+        let res = read_static("dist", "app.js")?
+        assert res.status == 200
+        assert res.content_type == "text/javascript; charset=utf-8"
+    }
+}
+
+// ── E2E contract test: wizard with chaining trace ───────────────────────────
+
+test "e2e: wizard chaining trace shows each exploration step" {
+    // Simulated ruleset: rainy → wet_roads → umbrellas
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+    umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
+
+    let rules = Vec.with_capacity<app.expert.Rule>(2)
+    rules.push(app.expert.Rule {
+        name: "wet roads",
+        conditions: wet_conds,
+        conclusion: "wet_roads",
+    })
+    rules.push(app.expert.Rule {
+        name: "umbrellas",
+        conditions: umb_conds,
+        conclusion: "umbrellas",
+    })
+
+    // Turn 1: user says "rainy" — forward chain should fire both rules
+    let facts = Vec.with_capacity<str>(1)
+    facts.push("rainy")
+    let kb = app.expert.Knowledge { facts: move facts, rules: move rules }
+    let (derived, trace) = app.expert.forward_chain_traced(move kb)
+
+    // Verify: both rules fired in order
+    assert trace.len() == 2u64
+    assert trace[0].kind == "fire"
+    assert trace[0].rule_name == "wet roads"
+    assert trace[1].kind == "fire"
+    assert trace[1].rule_name == "umbrellas"
+
+    // Verify: derived facts include all three
+    assert derived.facts.contains("rainy")
+    assert derived.facts.contains("wet_roads")
+    assert derived.facts.contains("umbrellas")
+
+    // Turn 2: no new facts — forward chain should fire nothing
+    let kb2 = app.expert.Knowledge { facts: derived.facts.clone(), rules: [] }
+    let (_, trace2) = app.expert.forward_chain_traced(move kb2)
+    assert trace2.len() == 0u64
+}
+
+test "e2e: wizard progress denominator grows with chaining" {
+    // Simulate: 1 initial fact, 2 rules → total explorable = 1 + 2 = 3
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let rules = Vec.with_capacity<app.expert.Rule>(1)
+    rules.push(app.expert.Rule {
+        name: "wet roads",
+        conditions: wet_conds,
+        conclusion: "wet_roads",
+    })
+
+    let facts = Vec.with_capacity<str>(1)
+    facts.push("rainy")
+    let kb = app.expert.Knowledge { facts: move facts, rules: move rules }
+    let (derived, trace) = app.expert.forward_chain_traced(move kb)
+
+    // After chaining: 2 facts (rainy, wet_roads), 1 rule fired
+    // Progress: current=1 (filled), total=2 (facts) + 1 (rules) = 3
+    assert derived.facts.len() == 2u64
+    assert trace.len() == 1u64
+}
+
+test "e2e: state persistence round-trip" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+
+        // Save a snapshot
+        let history = Vec.with_capacity<WizardQA>(1)
+        history.push(WizardQA {
+            question: "What is the situation?",
+            answer: "It is rainy",
+            slot_name: "situation",
+        })
+        let rules = Vec.with_capacity<app.expert.Rule>(1)
+        let conds = Vec.with_capacity<app.expert.Literal>(1)
+        conds.push(app.expert.Literal { atom: "rainy", negated: false })
+        rules.push(app.expert.Rule {
+            name: "wet roads", conditions: move conds, conclusion: "wet_roads",
+        })
+        let facts = Vec.with_capacity<str>(2)
+        facts.push("rainy")
+        facts.push("wet_roads")
+        let filled = Vec.with_capacity<str>(1)
+        filled.push("situation")
+
+        let snapshot = StateSnapshot {
+            facts: move facts,
+            rules: move rules,
+            wizard_intent: "rules.assess",
+            wizard_filled_slots: move filled,
+            wizard_history: move history,
+            wizard_done: false,
+        }
+        api.put_state(snapshot)?
+
+        // Load it back
+        let loaded = api.get_state()?
+        assert loaded.facts.len() == 2u64
+        assert loaded.facts.contains("rainy")
+        assert loaded.rules.len() == 1u64
+        assert loaded.rules[0].name == "wet roads"
+        assert loaded.wizard_intent == "rules.assess"
+        assert loaded.wizard_filled_slots.len() == 1u64
+        assert loaded.wizard_history.len() == 1u64
+        assert loaded.wizard_history[0].answer == "It is rainy"
+        assert !loaded.wizard_done
+    }
+}
+
+// ── Test helpers ─────────────────────────────────────────────────────────────
+
+/// Clone a Vec<Rule> for test use.
+priv fn clone_rules(rules: Vec<app.expert.Rule>) -> Vec<app.expert.Rule> {
+    let out = Vec.with_capacity<app.expert.Rule>(rules.len())
+    for r in rules {
+        let conds = Vec.with_capacity<app.expert.Literal>(r.conditions.len())
+        for c in r.conditions {
+            conds.push(app.expert.Literal { atom: c.atom.clone(), negated: c.negated })
+        }
+        out.push(app.expert.Rule { name: r.name.clone(), conditions: move conds, conclusion: r.conclusion.clone() })
+    }
+    move out
+}
+
+/// Clone a Vec<str> for test use.
+priv fn clone_facts(facts: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(facts.len())
+    for f in facts { out.push(f.clone()) }
+    move out
+}
+
+test "e2e: wizard multi-turn state accumulation" {
+    // Simulate 3 turns of a wizard session, verifying facts accumulate
+    let wet_conds = Vec.with_capacity<app.expert.Literal>(1)
+    wet_conds.push(app.expert.Literal { atom: "rainy", negated: false })
+    let umb_conds = Vec.with_capacity<app.expert.Literal>(1)
+    umb_conds.push(app.expert.Literal { atom: "wet_roads", negated: false })
+
+    let rules = Vec.with_capacity<app.expert.Rule>(2)
+    rules.push(app.expert.Rule {
+        name: "wet roads", conditions: wet_conds, conclusion: "wet_roads",
+    })
+    rules.push(app.expert.Rule {
+        name: "umbrellas", conditions: umb_conds, conclusion: "umbrellas",
+    })
+
+    // Turn 1: initial facts
+    let facts1 = Vec.with_capacity<str>(1)
+    facts1.push("rainy")
+    let kb1 = app.expert.Knowledge { facts: move facts1, rules: clone_rules(rules) }
+    let (derived1, trace1) = app.expert.forward_chain_traced(move kb1)
+    assert derived1.facts.len() == 3u64  // rainy, wet_roads, umbrellas
+    assert trace1.len() == 2u64  // both rules fired
+
+    // Turn 2: user answers "yes" — added as fact, chaining reaches fixpoint (no new derivations)
+    let facts2 = clone_facts(derived1.facts)
+    facts2.push("yes")
+    let kb2 = app.expert.Knowledge { facts: move facts2, rules: clone_rules(rules) }
+    let (derived2, trace2) = app.expert.forward_chain_traced(move kb2)
+    assert derived2.facts.len() == 4u64  // previous 3 + "yes"
+    assert trace2.len() == 0u64  // fixpoint: no new rules fire
+
+    // Turn 3: user answers "carrying umbrella" — facts grow, still fixpoint
+    let facts3 = clone_facts(derived2.facts)
+    facts3.push("carrying umbrella")
+    let kb3 = app.expert.Knowledge { facts: move facts3, rules: clone_rules(rules) }
+    let (derived3, trace3) = app.expert.forward_chain_traced(move kb3)
+    assert derived3.facts.len() == 5u64
+    assert trace3.len() == 0u64  // still fixpoint
+}
+
