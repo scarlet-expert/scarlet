@@ -44,10 +44,19 @@ priv fn update_project(id: u64, draft: Project.Draft) -> Project needs { sql.Db 
 
 priv fn delete_project(id: u64) -> () needs { sql.Db, std.Log } fails { ProjectError } {
     std.Log.info("delete project", [std.log.Field.Uint("id", id)])
-    let changed = try {
-        sql"DELETE FROM projects WHERE id = $id".exec()?
+    let deleted = try {
+        sql.tx_write(|mut tx: sql.Tx| -> bool {
+            let changed = tx.exec(sql"DELETE FROM projects WHERE id = $id")?
+            if changed == 0 { return false }
+            let _ = tx.exec(sql"DELETE FROM project_state WHERE project_id = $id")?
+            let default_changed = tx.exec(sql"DELETE FROM app_metadata WHERE key = 'default_project_id' AND value = $id")?
+            if default_changed > 0 {
+                let _ = tx.exec(sql"DELETE FROM app_state WHERE id = 1")?
+            }
+            true
+        })?
     } catch {
         _ => fail ProjectError.Storage
     }
-    if changed == 0 { fail ProjectError.NotFound }
+    if !deleted { fail ProjectError.NotFound }
 }

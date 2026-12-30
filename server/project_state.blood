@@ -1,0 +1,54 @@
+namespace app
+
+// ── Project-state schema and legacy default-project migration ───────────────
+
+@derive(sql.Row, Copy)
+struct ProjectIdRow {
+    id: u64,
+}
+
+@derive(sql.Row, Copy)
+struct MetadataRow {
+    value: u64,
+}
+
+fn ensure_project_state_schema() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, due TEXT)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS app_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS project_state(project_id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS app_metadata(key TEXT PRIMARY KEY, value INTEGER NOT NULL)")?
+
+        let existing = tx.query_opt<MetadataRow>(sql"SELECT value FROM app_metadata WHERE key = 'default_project_id'")?
+        let default_id = match existing {
+            .Some(row) => {
+                let id = row.value
+                let project = tx.query_opt<ProjectIdRow>(sql"SELECT id FROM projects WHERE id = $id")?
+                if project is .None { fail sql.Error.NotFound }
+                id
+            }
+            .None => {
+                let created = tx.returning_one<ProjectIdRow>(sql"INSERT INTO projects(name, status, due) VALUES('Default Project', 'active', NULL) RETURNING id")?
+                let id = created.id
+                let _ = tx.exec(sql"INSERT INTO app_metadata(key, value) VALUES('default_project_id', $id)")?
+                id
+            }
+        }
+
+        // The legacy row is retained as a migration source. Conflict-ignore makes
+        // repeated startup preserve any newer project-scoped snapshot.
+        let _ = tx.exec(sql"INSERT INTO project_state(project_id, snapshot) SELECT $default_id, snapshot FROM app_state WHERE id = 1 ON CONFLICT(project_id) DO NOTHING")?
+    })?
+}
+
+priv fn default_project_id() -> u64 needs { sql.Db } fails { ProjectError } {
+    let row = try {
+        sql"SELECT value FROM app_metadata WHERE key = 'default_project_id'".query_opt<MetadataRow>()?
+    } catch {
+        _ => fail ProjectError.Storage
+    }
+    match row {
+        .Some(metadata) => metadata.value,
+        .None => fail ProjectError.Storage,
+    }
+}

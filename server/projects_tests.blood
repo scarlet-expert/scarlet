@@ -1,7 +1,7 @@
 /// Tests for project persistence and the HTTP CRUD API.
 namespace app
 
-test "projects crud over loopback" {
+test "projects crud over loopback retains the dedicated default project" {
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -15,14 +15,66 @@ test "projects crud over loopback" {
     } {
         ensure_schema()?
         let api = Projects.Http.Client { base: "http://local" }
+        assert api.list()?.len() == 1u64
+        assert api.list()?[0u64].name == "Default Project"
         let made = api.create(Project.Draft { name: "website", status: "active", due: .None })?
         assert made.name == "website"
         assert api.get(made.id)? == made
-        assert api.list()?.len() == 1
+        assert api.list()?.len() == 2u64
         let updated = api.update(made.id, Project.Draft { name: "website v2", status: "done", due: .Some("2026-01-31") })?
         assert updated.status == "done"
         assert updated.due == .Some("2026-01-31")
         api.delete(made.id)?
-        assert api.list()?.len() == 0
+        let remaining = api.list()?
+        assert remaining.len() == 1u64
+        assert remaining[0u64].name == "Default Project"
+    }
+}
+
+test "project deletion cleans up only that project's state" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let default_id = default_project_id()?
+        let first = api.create(Project.Draft { name: "first", status: "active", due: .None })?
+        let second = api.create(Project.Draft { name: "second", status: "active", due: .None })?
+        api.put_state(make_state_snapshot("default", false))?
+        api.put_project_state(first.id, make_state_snapshot("first", false))?
+        api.put_project_state(second.id, make_state_snapshot("second", true))?
+
+        api.delete(first.id)?
+
+        let first_id = first.id
+        let second_id = second.id
+        assert sql"SELECT count(*) FROM project_state WHERE project_id = $first_id".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM project_state WHERE project_id = $second_id".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM project_state WHERE project_id = $default_id".scalar<i64>()? == 1
+        assert (try api.get_project_state(first.id)) is .Err(http.ClientError.Response { status: 404u16, .. })
+        assert_state_snapshot(api.get_project_state(second.id)?, "second", true)
+        assert_state_snapshot(api.get_state()?, "default", false)
+
+        api.delete(default_id)?
+        assert sql"SELECT count(*) FROM app_metadata WHERE key = 'default_project_id'".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM app_state WHERE id = 1".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM project_state WHERE project_id = $default_id".scalar<i64>()? == 0
+        assert_state_snapshot(api.get_project_state(second.id)?, "second", true)
+
+        ensure_schema()?
+        let replacement_id = default_project_id()?
+        let replacement = api.get_state()?
+        assert replacement.facts.is_empty() && replacement.rules.is_empty()
+        assert replacement.wizard_intent == "" && !replacement.wizard_done
+        assert sql"SELECT count(*) FROM project_state WHERE project_id = $replacement_id".scalar<i64>()? == 0
+        assert_state_snapshot(api.get_project_state(second.id)?, "second", true)
     }
 }

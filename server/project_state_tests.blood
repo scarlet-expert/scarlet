@@ -1,0 +1,82 @@
+/// Tests for transactional legacy migration and default-project initialization.
+namespace app
+
+priv fn seed_legacy_snapshot(snapshot: str) -> Project needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, due TEXT)".exec()?
+    let _ = sql"CREATE TABLE app_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)".exec()?
+    let existing = sql"INSERT INTO projects(name, status, due) VALUES('existing', 'active', NULL) RETURNING id, name, status, due".returning_one<Project>()?
+    let _ = sql"INSERT INTO app_state(id, snapshot) VALUES(1, $snapshot)".exec()?
+    existing
+}
+
+test "legacy migration preserves every snapshot field and existing projects" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.Log.Null,
+        sql.sqlite.Memory
+    } {
+        let legacy_json = std.json.encode(make_state_snapshot("legacy", true))
+        let existing = seed_legacy_snapshot(legacy_json)?
+        ensure_schema()?
+
+        let default_id = default_project_id()?
+        assert default_id != existing.id
+        assert get_project(default_id)?.name == "Default Project"
+        assert get_project(existing.id)? == existing
+        assert_state_snapshot(load_project_state(default_id)?, "legacy", true)
+        assert sql"SELECT count(*) FROM projects".scalar<i64>()? == 2
+        assert sql"SELECT count(*) FROM project_state".scalar<i64>()? == 1
+        assert sql"SELECT snapshot FROM app_state WHERE id = 1".scalar<str>()? == legacy_json
+    }
+}
+
+test "repeated initialization is idempotent and preserves newer state and renamed default" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.Log.Null,
+        sql.sqlite.Memory
+    } {
+        let legacy_json = std.json.encode(make_state_snapshot("legacy", true))
+        let existing = seed_legacy_snapshot(legacy_json)?
+        ensure_schema()?
+        let default_id = default_project_id()?
+        save_project_state(default_id, make_state_snapshot("newer", false))?
+        let _ = sql"UPDATE projects SET name = 'Renamed Default' WHERE id = $default_id".exec()?
+
+        ensure_schema()?
+
+        assert default_project_id()? == default_id
+        assert sql"SELECT count(*) FROM projects".scalar<i64>()? == 2
+        assert get_project(default_id)?.name == "Renamed Default"
+        assert get_project(existing.id)? == existing
+        assert_state_snapshot(load_project_state(default_id)?, "newer", false)
+    }
+}
+
+test "injected migration failure rolls back schema and data completely" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.Log.Null,
+        sql.sqlite.Memory
+    } {
+        let legacy_json = std.json.encode(make_state_snapshot("legacy", true))
+        let existing = seed_legacy_snapshot(legacy_json)?
+        sql.exec_script("CREATE TRIGGER fail_default_project BEFORE INSERT ON projects WHEN NEW.name = 'Default Project' BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END")?
+
+        let result = try ensure_schema()
+        assert result is .Err(_)
+
+        assert sql"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('project_state', 'app_metadata')".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM projects".scalar<i64>()? == 1
+        assert get_project(existing.id)? == existing
+        assert sql"SELECT snapshot FROM app_state WHERE id = 1".scalar<str>()? == legacy_json
+        assert sql"UPDATE app_state SET snapshot = $legacy_json WHERE id = 1".exec()? == 1
+
+        let _ = sql"DROP TRIGGER fail_default_project".exec()?
+        ensure_schema()?
+        assert_state_snapshot(load_project_state(default_project_id()?)?, "legacy", true)
+    }
+}

@@ -1,7 +1,55 @@
-/// Tests for state snapshot persistence.
+/// Tests for project-scoped and legacy state snapshot persistence.
 namespace app
 
-test "e2e: state persistence round-trip" {
+priv fn make_state_snapshot(fact: str, done: bool) -> StateSnapshot {
+    let history = Vec.with_capacity<WizardQA>(1)
+    history.push(WizardQA {
+        question: "question-$fact",
+        answer: "answer-$fact",
+        slot_name: "slot-$fact",
+    })
+    let conds = Vec.with_capacity<app.expert.Literal>(1)
+    conds.push(app.expert.Literal { atom: fact.clone(), negated: false })
+    let rules = Vec.with_capacity<app.expert.Rule>(1)
+    rules.push(app.expert.Rule {
+        name: "rule-$fact", conditions: move conds, conclusion: "conclusion-$fact",
+    })
+    let facts = Vec.with_capacity<str>(2)
+    facts.push(fact.clone())
+    facts.push("shared")
+    let filled = Vec.with_capacity<str>(1)
+    filled.push("slot-$fact")
+    StateSnapshot {
+        facts: move facts,
+        rules: move rules,
+        wizard_intent: "intent-$fact",
+        wizard_filled_slots: move filled,
+        wizard_history: move history,
+        wizard_done: done,
+    }
+}
+
+priv fn assert_state_snapshot(snapshot: StateSnapshot, fact: str, done: bool) {
+    assert snapshot.facts.len() == 2u64
+    assert snapshot.facts[0u64] == fact
+    assert snapshot.facts[1u64] == "shared"
+    assert snapshot.rules.len() == 1u64
+    assert snapshot.rules[0u64].name == "rule-$fact"
+    assert snapshot.rules[0u64].conditions.len() == 1u64
+    assert snapshot.rules[0u64].conditions[0u64].atom == fact
+    assert !snapshot.rules[0u64].conditions[0u64].negated
+    assert snapshot.rules[0u64].conclusion == "conclusion-$fact"
+    assert snapshot.wizard_intent == "intent-$fact"
+    assert snapshot.wizard_filled_slots.len() == 1u64
+    assert snapshot.wizard_filled_slots[0u64] == "slot-$fact"
+    assert snapshot.wizard_history.len() == 1u64
+    assert snapshot.wizard_history[0u64].question == "question-$fact"
+    assert snapshot.wizard_history[0u64].answer == "answer-$fact"
+    assert snapshot.wizard_history[0u64].slot_name == "slot-$fact"
+    assert snapshot.wizard_done == done
+}
+
+test "e2e: legacy state persistence round-trip preserves the snapshot shape" {
     provide {
         std.sys.Clock.Fixed,
         std.sys.Random.Fixed,
@@ -15,46 +63,75 @@ test "e2e: state persistence round-trip" {
     } {
         ensure_schema()?
         let api = Projects.Http.Client { base: "http://local" }
+        api.put_state(make_state_snapshot("legacy", true))?
+        assert_state_snapshot(api.get_state()?, "legacy", true)
+    }
+}
 
-        // Save a snapshot
-        let history = Vec.with_capacity<WizardQA>(1)
-        history.push(WizardQA {
-            question: "What is the situation?",
-            answer: "It is rainy",
-            slot_name: "situation",
-        })
-        let rules = Vec.with_capacity<app.expert.Rule>(1)
-        let conds = Vec.with_capacity<app.expert.Literal>(1)
-        conds.push(app.expert.Literal { atom: "rainy", negated: false })
-        rules.push(app.expert.Rule {
-            name: "wet roads", conditions: move conds, conclusion: "wet_roads",
-        })
-        let facts = Vec.with_capacity<str>(2)
-        facts.push("rainy")
-        facts.push("wet_roads")
-        let filled = Vec.with_capacity<str>(1)
-        filled.push("situation")
+test "project state routes isolate snapshots and reject unknown projects" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let first = api.create(Project.Draft { name: "first", status: "active", due: .None })?
+        let second = api.create(Project.Draft { name: "second", status: "active", due: .None })?
 
-        let snapshot = StateSnapshot {
-            facts: move facts,
-            rules: move rules,
-            wizard_intent: "rules.assess",
-            wizard_filled_slots: move filled,
-            wizard_history: move history,
-            wizard_done: false,
-        }
-        api.put_state(snapshot)?
+        let empty = api.get_project_state(first.id)?
+        assert empty.facts.is_empty() && empty.rules.is_empty()
+        assert empty.wizard_intent == ""
+        assert empty.wizard_filled_slots.is_empty() && empty.wizard_history.is_empty()
+        assert !empty.wizard_done
 
-        // Load it back
-        let loaded = api.get_state()?
-        assert loaded.facts.len() == 2u64
-        assert loaded.facts.contains("rainy")
-        assert loaded.rules.len() == 1u64
-        assert loaded.rules[0].name == "wet roads"
-        assert loaded.wizard_intent == "rules.assess"
-        assert loaded.wizard_filled_slots.len() == 1u64
-        assert loaded.wizard_history.len() == 1u64
-        assert loaded.wizard_history[0].answer == "It is rainy"
-        assert !loaded.wizard_done
+        api.put_project_state(first.id, make_state_snapshot("first", false))?
+        api.put_project_state(second.id, make_state_snapshot("second", true))?
+        assert_state_snapshot(api.get_project_state(first.id)?, "first", false)
+        assert_state_snapshot(api.get_project_state(second.id)?, "second", true)
+
+        api.put_project_state(first.id, make_state_snapshot("first-new", true))?
+        assert_state_snapshot(api.get_project_state(first.id)?, "first-new", true)
+        assert_state_snapshot(api.get_project_state(second.id)?, "second", true)
+
+        assert (try api.get_project_state(999_999u64)) is .Err(http.ClientError.Response { status: 404u16, .. })
+        assert (try api.put_project_state(999_999u64, make_state_snapshot("missing", false))) is .Err(http.ClientError.Response { status: 404u16, .. })
+    }
+}
+
+test "legacy state routes read and write only the default project" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.MemFs,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.sqlite.Memory,
+        Projects.Sql("test-key"),
+        Projects.Http.App,
+        http.Call.Loopback
+    } {
+        ensure_schema()?
+        let api = Projects.Http.Client { base: "http://local" }
+        let default_id = default_project_id()?
+        let other = api.create(Project.Draft { name: "other", status: "active", due: .None })?
+
+        api.put_state(make_state_snapshot("legacy", false))?
+        api.put_project_state(other.id, make_state_snapshot("other", true))?
+        assert_state_snapshot(api.get_state()?, "legacy", false)
+        assert_state_snapshot(api.get_project_state(default_id)?, "legacy", false)
+        assert_state_snapshot(api.get_project_state(other.id)?, "other", true)
+
+        api.put_project_state(default_id, make_state_snapshot("project-new", true))?
+        assert_state_snapshot(api.get_state()?, "project-new", true)
+        api.put_state(make_state_snapshot("legacy-new", false))?
+        assert_state_snapshot(api.get_project_state(default_id)?, "legacy-new", false)
+        assert_state_snapshot(api.get_project_state(other.id)?, "other", true)
     }
 }

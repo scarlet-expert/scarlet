@@ -28,6 +28,13 @@ service Projects {
     @http.delete(path: "/projects/{id}")
     fn delete(id: u64) -> () fails { ProjectError }
 
+    @http.get(path: "/projects/{id}/state")
+    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError }
+
+    @http.put(path: "/projects/{id}/state")
+    @http.body(snapshot)
+    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError }
+
     @http.post(path: "/rules/generate")
     @http.body(req)
     fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError }
@@ -56,8 +63,7 @@ service Projects {
 }
 
 fn ensure_schema() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, due TEXT)".exec()?
-    let _ = sql"CREATE TABLE IF NOT EXISTS app_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)".exec()?
+    ensure_project_state_schema()?
 }
 
 layer Projects.Sql(move api_key: str): Projects needs { sql.Db, std.sys.Fs, http.Client, std.Log } {
@@ -91,6 +97,14 @@ layer Projects.Sql(move api_key: str): Projects needs { sql.Db, std.sys.Fs, http
 
     fn delete(id: u64) -> () fails { ProjectError } {
         delete_project(id)?
+    }
+
+    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError } {
+        load_project_state(id)?
+    }
+
+    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError } {
+        save_project_state(id, snapshot)?
     }
 
     fn get_state() -> StateSnapshot fails { ProjectError } {
