@@ -30,8 +30,13 @@ test "project create, edit, delete" {
     assert s.projects[0].name == "Website relaunch"
     assert s.editing == 0u64
 
+    // Delete is two-step: first click arms the confirmation, second confirms.
+    send(mut s, .Delete(1u64), "")
+    assert s.projects.len() == 1u64
+    assert s.confirm_project_delete == 1u64
     send(mut s, .Delete(1u64), "")
     assert s.projects.len() == 0u64
+    assert s.confirm_project_delete == 0u64
 }
 
 test "save rejects an empty name" {
@@ -130,4 +135,113 @@ test "view renders the shell and each screen" {
     send(mut s, .Go(.Settings), "")
     let settings_html = html(s)
     assert settings_html.contains("Settings")
+}
+
+test "project delete cancel disarms the confirmation" {
+    let s = State.empty()
+    send(mut s, .DraftName, "Temp")
+    send(mut s, .Save, "")
+    send(mut s, .Delete(1u64), "")
+    assert s.confirm_project_delete == 1u64
+    send(mut s, .CancelProjectDelete, "")
+    assert s.confirm_project_delete == 0u64
+    assert s.projects.len() == 1u64
+}
+
+test "rule builder shows an If row from the start" {
+    let s = State.empty()
+    send(mut s, .Go(.Rules), "")
+    let rules_html = html(s)
+    assert rules_html.contains("condition, e.g. rainy")
+}
+
+test "rule list shows rule names" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    send(mut s, .Go(.Rules), "")
+    let rules_html = html(s)
+    // "wet roads" (with a space) appears only in the rule name.
+    assert rules_html.contains("wet roads")
+}
+
+test "rule search matches names and shows a no-match state" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    send(mut s, .Go(.Rules), "")
+    send(mut s, .RuleSearch, "wet roads")
+    let by_name = html(s)
+    assert by_name.contains("if rainy then wet_roads")
+    send(mut s, .RuleSearch, "zzz")
+    let no_match = html(s)
+    assert no_match.contains("No rules match")
+}
+
+test "derived facts list is labeled" {
+    let s = State.empty()
+    send(mut s, .LoadExample, "")
+    send(mut s, .RunForward, "")
+    send(mut s, .Go(.Rules), "")
+    let rules_html = html(s)
+    assert rules_html.contains("Derived facts")
+}
+
+test "toast dismisses on the next interaction" {
+    let s = State.empty()
+    send(mut s, .FactInput, "rainy")
+    send(mut s, .AssertFact, "")
+    assert s.toast.len() > 0u64
+    send(mut s, .Go(.Projects), "")
+    assert s.toast == ""
+}
+
+test "export shows a confirmation toast" {
+    let s = State.empty()
+    send(mut s, .ExportState, "")
+    assert s.toast.contains("clipboard")
+}
+
+test "import failure shows an error toast" {
+    let s = State.empty()
+    send(mut s, .ImportText, "not json")
+    send(mut s, .ImportState, "")
+    assert s.toast.contains("Import failed")
+}
+
+test "wizard error surfaces instead of failing silently" {
+    let s = State.empty()
+    s.wizard_response_body = "{\"question\":null,\"progress\":{\"current\":0,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[],\"filled_slots\":[],\"history\":[],\"error\":\"MISTRAL_API_KEY not set\"}"
+    send(mut s, .WizardResponseReceived, "")
+    assert s.wizard_error.contains("MISTRAL_API_KEY")
+}
+
+test "batch import failure shows a toast where the action happened" {
+    let s = State.empty()
+    s.batch_import_active = true
+    s.chat_response_body = "{\"message\":\"\",\"action\":null,\"error\":\"MISTRAL_API_KEY not set\"}"
+    send(mut s, .ChatResponseReceived, "")
+    assert s.toast.contains("Import failed")
+    assert s.batch_import_active == false
+}
+
+test "projects load from the local storage cache" {
+    let s = State.empty()
+    s.projects_store_body = "{\"next_id\":5,\"projects\":[{\"id\":1,\"name\":\"A\",\"status\":\"active\",\"due\":\"\"}]}"
+    send(mut s, .ProjectsLoaded, "")
+    assert s.projects.len() == 1u64
+    assert s.projects[0].name == "A"
+    assert s.next_id == 5u64
+    assert s.projects_loaded == true
+}
+
+test "state cache applies only until the server snapshot arrives" {
+    let s = State.empty()
+    s.state_storage_body = "{\"facts\":[\"cached\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+    send(mut s, .StateStorageLoaded, "")
+    assert s.facts.contains("cached")
+    assert s.state_loaded == true
+    // Server snapshot arrives later and wins.
+    s.state_load_body = "{\"facts\":[\"server\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+    send(mut s, .StateLoadResponse, "")
+    assert s.facts.contains("server")
+    assert s.facts.contains("cached") == false
 }

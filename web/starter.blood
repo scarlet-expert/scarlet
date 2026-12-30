@@ -18,6 +18,11 @@ fn init_load(mut s: State, mut cmds: web.Cmds<Msg>) {
     if s.state_loaded { return }
     let req_id = s.effects.once(EffectTag.StateLoad)
     cmds.fetch_get(req_id, "/state")
+    // localStorage caches: state snapshot fallback + projects store.
+    let cache_req = s.effects.once(EffectTag.StateStorage)
+    cmds.storage_get(cache_req, "blood_state")
+    let projects_req = s.effects.once(EffectTag.ProjectsLoad)
+    cmds.storage_get(projects_req, "blood_projects")
 }
 
 @export("bw_mount")
@@ -94,7 +99,7 @@ pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u
             }
             if tag == .Some(EffectTag.Chat) {
                 h.state.chat_pending = false
-                h.state.chat_messages.push(ChatMessage { role: "assistant", content: "Fetch failed: ${err}" })
+                h.state.chat_messages.push(ChatMessage { role: "error", content: "Fetch failed: ${err}" })
                 let next = web.View.new<Msg>()
                 draw(h.state, mut next)
                 let n = h.commit(move next, mut out)
@@ -103,6 +108,7 @@ pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u
             }
             if tag == .Some(EffectTag.Wizard) {
                 h.state.wizard_pending = false
+                h.state.wizard_error = "Could not reach the server: ${err}"
                 let next = web.View.new<Msg>()
                 draw(h.state, mut next)
                 let n = h.commit(move next, mut out)
@@ -110,8 +116,8 @@ pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u
                 return n
             }
             if tag == .Some(EffectTag.StateLoad) {
-                // Mark as loaded even on error — don't block the UI
-                h.state.state_loaded = true
+                // Leave state_loaded false so the localStorage cache can still
+                // fill in; the UI renders regardless.
                 let next = web.View.new<Msg>()
                 draw(h.state, mut next)
                 let n = h.commit(move next, mut out)
@@ -122,6 +128,23 @@ pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u
                 let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
                 return 0u32
             }
+        }
+        .Storage(id, payload) => {
+            let tag = h.state.effects.take(id)
+            if tag == .Some(EffectTag.ProjectsLoad) {
+                h.state.projects_store_body = payload.clone()
+                let n = h.dispatch_msg(.ProjectsLoaded, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            if tag == .Some(EffectTag.StateStorage) {
+                h.state.state_storage_body = payload.clone()
+                let n = h.dispatch_msg(.StateStorageLoaded, web.Event.empty(), on, draw, mut out)
+                let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+                return n
+            }
+            let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+            return 0u32
         }
         _ => {}
     }

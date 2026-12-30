@@ -250,6 +250,7 @@ body {
 .rows li {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 10px 2px;
   border-bottom: 1px solid var(--row-border);
@@ -259,6 +260,15 @@ body {
 
 .p-name { flex: 1; font-weight: 500; }
 .p-due { color: var(--muted); font-size: var(--text-sm); }
+
+/* Rule rows: name + plain-language text */
+.r-name { flex: 1; min-width: 0; font-weight: 500; }
+.r-text { flex: 2; min-width: 0; color: var(--muted); font-size: var(--text-sm); }
+.rows li.editing { background: var(--hover); border-radius: var(--radius-sm); }
+.proof-step { white-space: pre-wrap; font-size: var(--text-sm); }
+
+/* Inline form error (wizard, import) */
+.form-error { color: var(--danger); font-weight: 500; }
 
 /* ── Badges (kit) ───────────────────────────────────────────────────────── */
 
@@ -362,6 +372,15 @@ body {
   transition: width 0.3s ease;
 }
 
+.chat-error {
+  background: var(--surface, #2a2a2a);
+  color: var(--danger);
+  align-self: flex-start;
+  max-width: 90%;
+  border-bottom-left-radius: 2px;
+  border: 1px solid var(--danger);
+}
+
 .chat-system {
   background: transparent;
   color: var(--success, #44aa44);
@@ -422,11 +441,14 @@ body {
   .sidebar {
     width: 100% !important;
     flex-direction: row !important;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    overflow-x: visible;
     padding: 8px !important;
     gap: 4px !important;
   }
-  .sidebar .nav { white-space: nowrap; }
+  .sidebar .nav { white-space: nowrap; width: auto; flex: 1 1 auto; }
+  .header-meta { display: none; }
+  .btn.small { padding: 8px 12px; }
   .content { padding: 12px !important; }
   .rule-graph { max-width: 100%; height: auto !important; }
   .chat-user, .chat-assistant { max-width: 95% !important; }

@@ -31,6 +31,13 @@ struct ChatRequest {
     rules: Vec<app.expert.Rule>,
 }
 
+/// localStorage store for projects (island-owned id space).
+@derive(std.Json)
+struct ProjectsStore {
+    next_id: u64,
+    projects: Vec<Project>,
+}
+
 /// Response from /chat endpoint.
 @derive(std.Json)
 struct ChatResponse {
@@ -265,12 +272,19 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut cmds: web.Cmds<
     }
 }
 
-/// Queue a state save to the server (fire-and-forget).
+/// Queue a state save to the server + localStorage cache (fire-and-forget).
 fn queue_state_save(mut s: State, mut cmds: web.Cmds<Msg>) {
     refresh_validation(mut s)
     let req_id = s.effects.once(EffectTag.StateSave)
     let body = std.json.encode(build_snapshot(s))
+    cmds.storage_set("blood_state", body.clone())
     cmds.fetch_req(req_id, "PUT", "/state", body)
+}
+
+/// Persist projects to the localStorage cache (fire-and-forget).
+fn queue_projects_save(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let store = ProjectsStore { next_id: s.next_id, projects: s.projects.clone() }
+    cmds.storage_set("blood_projects", std.json.encode(store))
 }
 
 /// Show a toast notification.
@@ -282,16 +296,20 @@ fn show_toast(mut s: State, move msg: str, move kind: str) {
 /// Reset the rule builder form.
 fn reset_rule_form(mut s: State) {
     s.rule_name = ""
-    s.conditions = []
+    s.conditions = [ConditionDraft { atom: "", negated: false }]
     s.conclusion = ""
     s.editing_rule = .None
 }
 
 pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    // Toasts dismiss on the next interaction (the host exposes no scheduled-timer
+    // command); click-to-dismiss still works via DismissToast.
+    if s.toast.len() > 0u64 { s.toast = "" }
     match msg {
         .Go(screen) => {
             s.screen = screen
             s.proof = ""
+            s.confirm_project_delete = 0u64
             true
         }
         .DraftName => {
@@ -326,10 +344,13 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                     }
                 }
             }
+            queue_projects_save(mut s, mut cmds)
             reset_draft(mut s)
+            s.confirm_project_delete = 0u64
             true
         }
         .Edit(id) => {
+            s.confirm_project_delete = 0u64
             for i in 0..s.projects.len() {
                 if s.projects[i].id == id {
                     s.draft_name = s.projects[i].name.clone()
@@ -341,12 +362,24 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             true
         }
         .Delete(id) => {
+            if s.confirm_project_delete != id {
+                // First click arms the confirmation; second click deletes.
+                s.confirm_project_delete = id
+                return true
+            }
+            s.confirm_project_delete = 0u64
             let kept: Vec<Project> = []
             for p in s.projects {
                 if p.id != id { kept.push(p.clone()) }
             }
             s.projects = move kept
             if s.editing == id { reset_draft(mut s) }
+            queue_projects_save(mut s, mut cmds)
+            show_toast(mut s, "Project deleted", "info")
+            true
+        }
+        .CancelProjectDelete => {
+            s.confirm_project_delete = 0u64
             true
         }
         .CancelEdit => {
@@ -390,11 +423,16 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         }
         .RemoveCondition(idx) => {
             if idx < s.conditions.len() {
-                let kept = Vec.with_capacity<ConditionDraft>(s.conditions.len() - 1u64)
-                for i in 0..s.conditions.len() {
-                    if i != idx { kept.push(s.conditions[i].clone()) }
+                if s.conditions.len() == 1u64 {
+                    // Keep one row visible so the "If" structure is always shown.
+                    s.conditions[0] = ConditionDraft { atom: "", negated: false }
+                } else {
+                    let kept = Vec.with_capacity<ConditionDraft>(s.conditions.len() - 1u64)
+                    for i in 0..s.conditions.len() {
+                        if i != idx { kept.push(s.conditions[i].clone()) }
+                    }
+                    s.conditions = move kept
                 }
-                s.conditions = move kept
             }
             true
         }
@@ -577,20 +615,26 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .ChatResponseReceived => {
             s.chat_pending = false
             s.batch_import_pending = false
+            let was_batch = s.batch_import_active
+            s.batch_import_active = false
             if s.chat_response_body.is_empty() {
-                s.chat_messages.push(ChatMessage { role: "assistant", content: "Error: empty response" })
+                if was_batch { show_toast(mut s, "Import failed: empty response from the server", "error") }
+                s.chat_messages.push(ChatMessage { role: "error", content: "Error: empty response" })
                 return true
             }
             let response = try {
                 std.json.decode<ChatResponse>(s.chat_response_body.clone())?
             } catch {
                 std.json.Bad { .. } => {
-                    s.chat_messages.push(ChatMessage { role: "assistant", content: "Error: failed to parse response" })
+                    if was_batch { show_toast(mut s, "Import failed: could not understand the server response", "error") }
+                    s.chat_messages.push(ChatMessage { role: "error", content: "Error: failed to parse response" })
                     return true
                 }
             }
             if response.error.is_some() {
-                s.chat_messages.push(ChatMessage { role: "assistant", content: response.error ?? "Unknown error" })
+                let err = response.error ?? "Unknown error"
+                if was_batch { show_toast(mut s, "Import failed: ${err.clone()}", "error") }
+                s.chat_messages.push(ChatMessage { role: "error", content: err })
                 return true
             }
             // Add assistant message
@@ -600,10 +644,13 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 .Some(action_json) => {
                     let result = execute_chat_action(mut s, action_json, mut cmds)
                     if result.len() > 0u64 {
-                        s.chat_messages.push(ChatMessage { role: "system", content: result })
+                        s.chat_messages.push(ChatMessage { role: "system", content: result.clone() })
+                        if was_batch { show_toast(mut s, result, "success") }
                     }
                 }
-                .None => {}
+                .None => {
+                    if was_batch { show_toast(mut s, response.message.clone(), "info") }
+                }
             }
             true
         }
@@ -619,6 +666,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .WizardStart => {
             if s.wizard_pending { return true }
             s.wizard_pending = true
+            s.wizard_error = ""
             s.wizard_done = false
             s.wizard_filled_slots = []
             s.wizard_history = []
@@ -645,6 +693,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .WizardSubmit => {
             if s.wizard_pending { return true }
             s.wizard_pending = true
+            s.wizard_error = ""
             s.wizard_response_body = ""
             let req_id = s.effects.once(EffectTag.Wizard)
             let body = std.json.encode(WizardRequest {
@@ -664,16 +713,22 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .WizardResponseReceived => {
             s.wizard_pending = false
             if s.wizard_response_body.is_empty() {
+                s.wizard_error = "No response from the server — is it running?"
                 return true
             }
             let response = try {
                 std.json.decode<WizardResponse>(s.wizard_response_body.clone())?
             } catch {
-                std.json.Bad { .. } => return true
+                std.json.Bad { .. } => {
+                    s.wizard_error = "Could not understand the server response."
+                    return true
+                }
             }
             if response.error.is_some() {
+                s.wizard_error = response.error ?? "Unknown error from the server."
                 return true
             }
+            s.wizard_error = ""
             // Sync state from server response
             s.facts = response.facts
             s.wizard_filled_slots = response.filled_slots
@@ -688,14 +743,15 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             true
         }
         .StateLoadResponse => {
-            if s.state_loaded { return true }
-            s.state_loaded = true
+            // Server is the source of truth: apply whenever a valid snapshot
+            // arrives, even if the localStorage cache was applied first.
             if s.state_load_body.is_empty() { return true }
             let snapshot = try {
                 std.json.decode<StateSnapshot>(s.state_load_body.clone())?
             } catch {
                 std.json.Bad { .. } => return true
             }
+            s.state_loaded = true
             // Restore state from server
             s.facts = snapshot.facts
             s.rules = snapshot.rules
@@ -705,19 +761,58 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             s.wizard_done = snapshot.wizard_done
             true
         }
+        .StateStorageLoaded => {
+            // localStorage cache is a fallback: only apply if the server
+            // has not delivered a snapshot yet.
+            if s.state_loaded { return true }
+            if s.state_storage_body.is_empty() { return true }
+            let snapshot = try {
+                std.json.decode<StateSnapshot>(s.state_storage_body.clone())?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            s.state_loaded = true
+            s.facts = snapshot.facts
+            s.rules = snapshot.rules
+            s.wizard_intent = snapshot.wizard_intent
+            s.wizard_filled_slots = snapshot.wizard_filled_slots
+            s.wizard_history = snapshot.wizard_history
+            s.wizard_done = snapshot.wizard_done
+            true
+        }
+        .ProjectsLoaded => {
+            if s.projects_loaded { return true }
+            if s.projects_store_body.is_empty() { return true }
+            let store = try {
+                std.json.decode<ProjectsStore>(s.projects_store_body.clone())?
+            } catch {
+                std.json.Bad { .. } => return true
+            }
+            s.projects = store.projects
+            s.next_id = store.next_id
+            s.projects_loaded = true
+            true
+        }
         .ExportState => {
             // Copy state JSON to clipboard
             let json = std.json.encode(build_snapshot(s))
             cmds.clipboard_write(json)
+            show_toast(mut s, "State JSON copied to clipboard", "success")
             true
         }
         .ImportState => {
             let json = s.import_text.clone()
-            if json.trim().is_empty() { return true }
+            if json.trim().is_empty() {
+                show_toast(mut s, "Paste exported state JSON first", "info")
+                return true
+            }
             let snapshot = try {
                 std.json.decode<StateSnapshot>(json)?
             } catch {
-                std.json.Bad { .. } => return true
+                std.json.Bad { .. } => {
+                    show_toast(mut s, "Import failed: invalid state JSON", "error")
+                    return true
+                }
             }
             push_undo(mut s)
             s.facts = snapshot.facts
@@ -728,6 +823,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             s.wizard_done = snapshot.wizard_done
             s.import_text = ""
             queue_state_save(mut s, mut cmds)
+            show_toast(mut s, "State imported", "success")
             true
         }
         .ImportText => {
@@ -844,6 +940,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .BatchImportRun => {
             if s.batch_import_pending || s.batch_import_text.trim().is_empty() { return true }
             s.batch_import_pending = true
+            s.batch_import_active = true
             // Send to chat endpoint as a create_ruleset request
             let req_id = s.effects.once(EffectTag.Chat)
             let messages = Vec.with_capacity<ChatRequestMessage>(1)
@@ -880,7 +977,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             s.proof = ""
             s.proof_trace = []
             queue_state_save(mut s, mut cmds)
-            show_toast(mut s, "Golden fixture loaded: ${s.rules.len()} rules, ${s.facts.len()} facts", "success")
+            show_toast(mut s, "Demo loaded: ${s.rules.len()} rules, ${s.facts.len()} facts", "success")
             true
         }
     }

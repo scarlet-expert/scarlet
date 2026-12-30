@@ -11,7 +11,7 @@ pub enum Screen {
     Settings,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Project {
     pub id: u64
     pub name: str
@@ -27,7 +27,9 @@ pub enum EffectTag {
     Wizard,
     StateLoad,
     StateSave,
+    StateStorage,
     FixtureLoad,
+    ProjectsLoad,
 }
 
 /// A question-answer pair in the wizard history.
@@ -90,6 +92,7 @@ pub enum Msg {
     Save
     Edit(u64)
     Delete(u64)
+    CancelProjectDelete
     CancelEdit
     FactInput
     AssertFact
@@ -120,6 +123,8 @@ pub enum Msg {
     WizardSubmit
     WizardResponseReceived
     StateLoadResponse
+    StateStorageLoaded
+    ProjectsLoaded
     ExportState
     ImportState
     ImportText
@@ -147,6 +152,8 @@ pub struct State {
     pub draft_due: str
     /// Project id being edited, or 0 when the form creates a new project.
     pub editing: u64
+    /// Project id armed for delete confirmation, 0 = none.
+    pub confirm_project_delete: u64
     pub facts: Vec<str>
     pub rules: Vec<app.expert.Rule>
     /// Facts after the last forward-chaining run (includes asserted facts).
@@ -192,6 +199,8 @@ pub struct State {
     pub wizard_pending: bool
     /// Raw response body from the last wizard fetch.
     pub wizard_response_body: str
+    /// Inline error message on the wizard screen, else "".
+    pub wizard_error: str
     /// Filled slot names in the wizard.
     pub wizard_filled_slots: Vec<str>
     /// Current wizard intent.
@@ -204,8 +213,14 @@ pub struct State {
     pub wizard_history: Vec<WizardQA>
     /// Raw response body from state load fetch.
     pub state_load_body: str
+    /// Raw payload from the localStorage state cache read.
+    pub state_storage_body: str
+    /// Raw payload from the localStorage projects read.
+    pub projects_store_body: str
     /// True once initial state has been loaded.
     pub state_loaded: bool
+    /// True once projects have been loaded from the local cache.
+    pub projects_loaded: bool
     /// Undo history stack (snapshots of rules+facts).
     pub undo_stack: Vec<StateSnapshot>
     /// Redo history stack.
@@ -216,6 +231,8 @@ pub struct State {
     pub batch_import_text: str
     /// Whether batch import is in progress.
     pub batch_import_pending: bool
+    /// True while a batch-import chat request is in flight (for feedback routing).
+    pub batch_import_active: bool
     /// Rule validation warnings (computed after rule changes).
     pub validation_warnings: Vec<app.expert.ValidationWarning>
     /// Whether the validation panel is expanded.
@@ -245,11 +262,12 @@ pub fn State.empty() -> State {
         draft_status: "active",
         draft_due: "",
         editing: 0u64,
+        confirm_project_delete: 0u64,
         facts: [],
         rules: [],
         derived: [],
         rule_name: "",
-        conditions: [],
+        conditions: [ConditionDraft { atom: "", negated: false }],
         conclusion: "",
         editing_rule: .None,
         fact_input: "",
@@ -271,18 +289,23 @@ pub fn State.empty() -> State {
         wizard_input: "",
         wizard_pending: false,
         wizard_response_body: "",
+        wizard_error: "",
         wizard_filled_slots: [],
         wizard_intent: "",
         wizard_total_slots: 3u64,
         wizard_trace: [],
         wizard_history: [],
         state_load_body: "",
+        state_storage_body: "",
+        projects_store_body: "",
         state_loaded: false,
+        projects_loaded: false,
         undo_stack: [],
         redo_stack: [],
         import_text: "",
         batch_import_text: "",
         batch_import_pending: false,
+        batch_import_active: false,
         validation_warnings: [],
         validation_expanded: false,
         rule_search: "",
