@@ -2,10 +2,7 @@
 /// Dep pinned by rev: dev HEAD churns fast (the island contract was renamed
 /// multiple times during the v4 spike: Part -> App, abi.serve -> host.dispatch,
 /// key-fetch -> Request/Query/Subs). Repin deliberately when upgrading.
-/// Verified with compiler 0.0.28. Note: this rev's upstream workspace.blood
-/// pins toolchain 0.0.26 (per upstream docs PR #57, build with the version the
-/// commit pins); we build with 0.0.28, verified working in the spike and the
-/// full migration — flagged for review under the upstream-authority rule.
+/// This rev targets compiler 0.0.28, matching its upstream workspace.
 Package {
     name: "starter"
     src: "."
@@ -14,6 +11,6 @@ Package {
     test_caps: []
     ffi: Ffi { symbols: ["bw_call"] }
     deps: [
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "7455e0ebf55a8fe4691380ed100dc1eef2054687", path: "pkg/web" }, caps: [] }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "8c56cafee160479ff97fb72e04dc73f2e72e4ba1", path: "pkg/web" }, caps: [] }
     ]
 }

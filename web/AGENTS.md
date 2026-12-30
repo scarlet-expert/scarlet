@@ -36,7 +36,7 @@ Styles for these classes live in `host/app.css`.
 ## Dependency
 
 `web` comes from `github.com/anomalyco/blood-web` via `package.blood`,
-**pinned by `rev`** (currently `7455e0e`, the pre-restructure v4 HEAD) and
+**pinned by `rev`** (currently `8c56caf`, targeting Blood `0.0.28`) and
 locked in `package.lock`. Pinning is deliberate: dev HEAD churns fast (the
 island contract was renamed several times during the v4 spike — Part→App,
 abi.serve→host.dispatch, key-fetch→Request/Query/Subs). Repin deliberately

@@ -19,14 +19,17 @@ if [ -n "${WASI_SDK:-}" ]; then export PATH="$WASI_SDK/bin:$PATH"; fi
 
 # Vendor the pinned blood-web rev's runtime JS. The package cache ships .blood
 # only, not js/, so keep a shallow git checkout at the pinned rev in gitignored
-# .vendor/ and copy the runtime files from there. Deepen --depth if the pin
-# ever falls outside the cloned window.
+# .vendor/ and copy the runtime files from there. Fetch missing pins on demand;
+# builds stay offline when the pinned commit is already cached.
 WEB_REV=$(grep -A6 'name: "web"' package.blood | grep -o 'rev: "[a-f0-9]*"' | cut -d'"' -f2)
 VENDOR=.vendor/blood-web
 if [ ! -d "$VENDOR/.git" ]; then
   rm -rf "$VENDOR"
   mkdir -p .vendor
   git clone --quiet --depth 50 https://github.com/anomalyco/blood-web.git "$VENDOR"
+fi
+if ! git -C "$VENDOR" cat-file -e "$WEB_REV^{commit}" 2>/dev/null; then
+  git -C "$VENDOR" fetch --quiet --depth 1 origin "$WEB_REV"
 fi
 git -C "$VENDOR" checkout --quiet "$WEB_REV"
 
