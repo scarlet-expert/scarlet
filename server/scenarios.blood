@@ -1,0 +1,130 @@
+/// Deterministic, pure scenario expectations on top of the propositional engine.
+/// Derived-fact expectations describe the exact set of newly derived facts, in
+/// any order. Goals are proved independently from the base knowledge, not from
+/// the forward-chained result.
+namespace app.scenarios
+
+@derive(Eq, Show, std.Json)
+pub struct Scenario {
+    pub name: str,
+    pub base: app.expert.Knowledge,
+    pub expected_derived_facts: Vec<str> = [],
+    pub expected_proved_goals: Vec<str> = [],
+    pub expected_unproved_goals: Vec<str> = [],
+}
+
+@derive(Eq, Show, std.Json)
+pub struct GoalResult {
+    pub goal: str,
+    pub expected_proved: bool,
+    pub proved: bool,
+    pub trace: Vec<app.expert.ProofStep>,
+    pub passed: bool,
+}
+
+/// One unmet expectation. `kind` is "missing_derived_fact",
+/// "unexpected_derived_fact", or "goal_proof_mismatch".
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    pub kind: str,
+    pub subject: str,
+    pub expected: str,
+    pub actual: str,
+    pub detail: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ScenarioResult {
+    pub name: str,
+    /// Newly derived facts in deterministic engine order; base facts are excluded.
+    pub derived_facts: Vec<str>,
+    /// Proved-goal expectations first, then unproved-goal expectations.
+    pub goals: Vec<GoalResult>,
+    /// Only unmet expectations appear here; an empty list means the scenario passed.
+    pub findings: Vec<Finding>,
+    pub passed: bool,
+}
+
+/// Run all expectations without mutating `scenario` or retaining any borrows.
+pub fn run_scenario(scenario: Scenario) -> ScenarioResult {
+    let chained = app.expert.forward_chain(scenario.base.clone())
+    let derived_facts = Vec.with_capacity<str>(chained.facts.len())
+    for fact in chained.facts {
+        if !scenario.base.facts.contains(fact.clone()) {
+            derived_facts.push(fact.clone())
+        }
+    }
+
+    let findings = Vec.with_capacity<Finding>(scenario.expected_derived_facts.len() + derived_facts.len())
+    for expected in scenario.expected_derived_facts {
+        if !derived_facts.contains(expected) {
+            findings.push(Finding {
+                kind: "missing_derived_fact",
+                subject: expected.clone(),
+                expected: expected.clone(),
+                actual: "not derived",
+                detail: "expected derived fact '${expected}' was not derived",
+            })
+        }
+    }
+    for actual in derived_facts {
+        if !scenario.expected_derived_facts.contains(actual) {
+            findings.push(Finding {
+                kind: "unexpected_derived_fact",
+                subject: actual.clone(),
+                expected: "no derived fact",
+                actual: actual.clone(),
+                detail: "derived fact '${actual}' was not expected",
+            })
+        }
+    }
+
+    let goal_count = scenario.expected_proved_goals.len() + scenario.expected_unproved_goals.len()
+    let goals = Vec.with_capacity<GoalResult>(goal_count)
+    for goal in scenario.expected_proved_goals {
+        let result = prove_expectation(scenario.base, goal, true)
+        if !result.passed {
+            findings.push(goal_finding(result.goal, result.expected_proved, result.proved))
+        }
+        goals.push(result)
+    }
+    for goal in scenario.expected_unproved_goals {
+        let result = prove_expectation(scenario.base, goal, false)
+        if !result.passed {
+            findings.push(goal_finding(result.goal, result.expected_proved, result.proved))
+        }
+        goals.push(result)
+    }
+
+    let passed = findings.is_empty()
+    ScenarioResult {
+        name: scenario.name.clone(),
+        derived_facts: move derived_facts,
+        goals: move goals,
+        findings: move findings,
+        passed: passed,
+    }
+}
+
+priv fn prove_expectation(base: app.expert.Knowledge, goal: str, expected_proved: bool) -> GoalResult {
+    let (proved, trace) = app.expert.prove_goal_traced(base, goal)
+    GoalResult {
+        goal: goal.clone(),
+        expected_proved: expected_proved,
+        proved: proved,
+        trace: move trace,
+        passed: proved == expected_proved,
+    }
+}
+
+priv fn goal_finding(goal: str, expected_proved: bool, proved: bool) -> Finding {
+    let expected = if expected_proved { "proved" } else { "unproved" }
+    let actual = if proved { "proved" } else { "unproved" }
+    Finding {
+        kind: "goal_proof_mismatch",
+        subject: goal.clone(),
+        expected: expected.clone(),
+        actual: actual.clone(),
+        detail: "goal '${goal}' expected ${expected}, but was ${actual}",
+    }
+}

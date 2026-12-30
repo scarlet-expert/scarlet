@@ -1,0 +1,264 @@
+/// Unit and property tests for the deterministic scenario runner.
+namespace app.scenarios
+
+priv fn lit(atom: str, negated: bool) -> app.expert.Literal {
+    app.expert.Literal { atom: atom.clone(), negated: negated }
+}
+
+priv fn rule(name: str, conditions: [app.expert.Literal], conclusion: str) -> app.expert.Rule {
+    let cs = Vec.with_capacity<app.expert.Literal>(conditions.len())
+    for condition in conditions { cs.push(condition.clone()) }
+    app.expert.Rule { name: name.clone(), conditions: cs, conclusion: conclusion.clone() }
+}
+
+priv fn strings(values: [str]) -> Vec<str> {
+    let result = Vec.with_capacity<str>(values.len())
+    for value in values { result.push(value.clone()) }
+    result
+}
+
+priv fn knowledge(facts: [str], rules: [app.expert.Rule]) -> app.expert.Knowledge {
+    let rs = Vec.with_capacity<app.expert.Rule>(rules.len())
+    for item in rules { rs.push(item.clone()) }
+    app.expert.Knowledge { facts: strings(facts), rules: rs }
+}
+
+priv fn make_scenario(
+    name: str,
+    base: app.expert.Knowledge,
+    expected_facts: [str],
+    proved_goals: [str],
+    unproved_goals: [str],
+) -> Scenario {
+    Scenario {
+        name: name.clone(),
+        base: base.clone(),
+        expected_derived_facts: strings(expected_facts),
+        expected_proved_goals: strings(proved_goals),
+        expected_unproved_goals: strings(unproved_goals),
+    }
+}
+
+priv fn umbrella_knowledge() -> app.expert.Knowledge {
+    knowledge(["rain"], [
+        rule("rain wets roads", [lit("rain", false)], "wet"),
+        rule("wet roads need umbrellas", [lit("wet", false)], "umbrella"),
+    ])
+}
+
+priv fn has_cycle(trace: Vec<app.expert.ProofStep>) -> bool {
+    for step in trace {
+        if step.result == "cycle" { return true }
+    }
+    false
+}
+
+test "scenario accepts exact derived facts regardless of expectation order" {
+    let scenario = make_scenario(
+        "derived facts",
+        umbrella_knowledge(),
+        ["umbrella", "wet"],
+        [],
+        [],
+    )
+    let result = run_scenario(scenario)
+    assert result.passed
+    assert result.findings.is_empty()
+    assert result.derived_facts.len() == 2u64
+    assert result.derived_facts[0] == "wet"
+    assert result.derived_facts[1] == "umbrella"
+}
+
+test "scenario returns proved and unproved goal results with traces" {
+    let scenario = make_scenario(
+        "goals",
+        umbrella_knowledge(),
+        ["wet", "umbrella"],
+        ["umbrella"],
+        ["sunny"],
+    )
+    let result = run_scenario(scenario)
+    assert result.passed
+    assert result.goals.len() == 2u64
+    assert result.goals[0].goal == "umbrella"
+    assert result.goals[0].expected_proved
+    assert result.goals[0].proved
+    assert result.goals[0].passed
+    assert result.goals[0].trace.len() > 0u64
+    assert result.goals[1].goal == "sunny"
+    assert !result.goals[1].expected_proved
+    assert !result.goals[1].proved
+    assert result.goals[1].passed
+    assert result.goals[1].trace.len() > 0u64
+}
+
+test "scenario reports every missing and unexpected expectation" {
+    let scenario = make_scenario(
+        "failures",
+        umbrella_knowledge(),
+        ["wet", "absent"],
+        ["absent_goal"],
+        ["wet"],
+    )
+    let result = run_scenario(scenario)
+    assert !result.passed
+    assert result.findings.len() == 4u64
+    assert result.findings[0].kind == "missing_derived_fact"
+    assert result.findings[0].subject == "absent"
+    assert result.findings[1].kind == "unexpected_derived_fact"
+    assert result.findings[1].subject == "umbrella"
+    assert result.findings[2].kind == "goal_proof_mismatch"
+    assert result.findings[2].subject == "absent_goal"
+    assert result.findings[2].expected == "proved"
+    assert result.findings[2].actual == "unproved"
+    assert result.findings[3].kind == "goal_proof_mismatch"
+    assert result.findings[3].subject == "wet"
+    assert result.findings[3].expected == "unproved"
+    assert result.findings[3].actual == "proved"
+    assert !result.goals[0].passed
+    assert !result.goals[1].passed
+}
+
+test "scenario handles cyclic goals deterministically" {
+    let base = knowledge([], [
+        rule("a needs b", [lit("b", false)], "a"),
+        rule("b needs a", [lit("a", false)], "b"),
+    ])
+    let scenario = make_scenario("cycles", base, [], [], ["a", "b"])
+    let result = run_scenario(scenario)
+    assert result.passed
+    assert result.derived_facts.is_empty()
+    assert result.goals.len() == 2u64
+    assert !result.goals[0].proved
+    assert !result.goals[1].proved
+    assert has_cycle(result.goals[0].trace)
+    assert has_cycle(result.goals[1].trace)
+}
+
+test "scenario preserves closed-world negation" {
+    let base = knowledge([], [
+        rule("dry without rain", [lit("rain", true)], "dry"),
+    ])
+    let scenario = make_scenario("negation", base, ["dry"], ["dry"], ["rain"])
+    let result = run_scenario(scenario)
+    assert result.passed
+    assert result.derived_facts.len() == 1u64
+    assert result.derived_facts[0] == "dry"
+    assert result.goals[0].proved
+    assert !result.goals[1].proved
+}
+
+test "scenario repeated runs are identical" {
+    let scenario = make_scenario(
+        "repeatable",
+        umbrella_knowledge(),
+        ["wet", "umbrella"],
+        ["umbrella"],
+        ["sunny"],
+    )
+    let first = run_scenario(scenario)
+    let second = run_scenario(scenario)
+    assert first == second
+}
+
+// ── Property tests ───────────────────────────────────────────────────────────
+
+priv fn atom_names() -> Vec<str> {
+    let names = Vec.with_capacity<str>(5)
+    names.push("a")
+    names.push("b")
+    names.push("c")
+    names.push("d")
+    names.push("e")
+    names
+}
+
+priv fn random_knowledge(mut t: std.Tape) -> app.expert.Knowledge {
+    let names = atom_names()
+    let facts = Vec.with_capacity<str>(3)
+    let fact_count = t.uint_span(0u64, 3u64)
+    for _ in 0..fact_count {
+        let index = t.uint_span(0u64, names.len() - 1u64)
+        let fact = names[index].clone()
+        if !facts.contains(fact) { facts.push(fact) }
+    }
+    let rules = Vec.with_capacity<app.expert.Rule>(3)
+    let rule_count = t.uint_span(0u64, 3u64)
+    for i in 0..rule_count {
+        let condition_index = t.uint_span(0u64, names.len() - 1u64)
+        let conclusion_index = t.uint_span(0u64, names.len() - 1u64)
+        let conditions = Vec.with_capacity<app.expert.Literal>(1)
+        conditions.push(app.expert.Literal {
+            atom: names[condition_index].clone(),
+            negated: t.pick(2u64) == 1u64,
+        })
+        rules.push(app.expert.Rule {
+            name: "r${i}",
+            conditions: move conditions,
+            conclusion: names[conclusion_index].clone(),
+        })
+    }
+    app.expert.Knowledge { facts: move facts, rules: move rules }
+}
+
+priv fn random_scenario(mut t: std.Tape) -> Scenario {
+    let base = random_knowledge(mut t)
+    let names = atom_names()
+    let expected_facts = Vec.with_capacity<str>(names.len())
+    let proved_goals = Vec.with_capacity<str>(names.len())
+    let unproved_goals = Vec.with_capacity<str>(names.len())
+    for name in names {
+        if t.pick(2u64) == 1u64 { expected_facts.push(name.clone()) }
+        if t.pick(2u64) == 1u64 { proved_goals.push(name.clone()) }
+        if t.pick(2u64) == 1u64 { unproved_goals.push(name.clone()) }
+    }
+    Scenario {
+        name: "random",
+        base: move base,
+        expected_derived_facts: move expected_facts,
+        expected_proved_goals: move proved_goals,
+        expected_unproved_goals: move unproved_goals,
+    }
+}
+
+test "property: scenario runs are repeatable" {
+    verify.property(verify.TrialOptions { seed: 5101u64, trials: 200u64 }, |mut t| -> bool {
+        let scenario = random_scenario(mut t)
+        let first = run_scenario(scenario)
+        let second = run_scenario(scenario)
+        first == second
+    })
+}
+
+test "property: scenario running preserves its input" {
+    verify.property(verify.TrialOptions { seed: 5102u64, trials: 200u64 }, |mut t| -> bool {
+        let scenario = random_scenario(mut t)
+        let before = scenario.clone()
+        let _result = run_scenario(scenario)
+        scenario == before
+    })
+}
+
+test "property: scenario results match direct engine calls" {
+    verify.property(verify.TrialOptions { seed: 5103u64, trials: 200u64 }, |mut t| -> bool {
+        let base = random_knowledge(mut t)
+        let names = atom_names()
+        let goal_index = t.uint_span(0u64, names.len() - 1u64)
+        let goal = names[goal_index].clone()
+        let scenario = Scenario {
+            name: "direct",
+            base: base.clone(),
+            expected_proved_goals: [goal.clone()],
+        }
+        let result = run_scenario(scenario)
+        let chained = app.expert.forward_chain(base.clone())
+        let expected_facts = Vec.with_capacity<str>(chained.facts.len())
+        for fact in chained.facts {
+            if !base.facts.contains(fact.clone()) { expected_facts.push(fact.clone()) }
+        }
+        let (proved, trace) = app.expert.prove_goal_traced(base, goal)
+        if result.derived_facts != expected_facts { return false }
+        if result.goals.len() != 1u64 { return false }
+        result.goals[0].goal == goal && result.goals[0].proved == proved && result.goals[0].trace == trace
+    })
+}
