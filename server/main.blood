@@ -1032,6 +1032,7 @@ pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict,
     provide {
         std.sys.Host,
         std.tasks.PoolTasks,
+        tls.Unaudited,
         http.Client.Live,
         http.DnsLookup,
         std.Log.Null,
@@ -1052,6 +1053,7 @@ pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict,
 test "projects crud over loopback" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
         std.sys.MemFs,
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
@@ -1077,6 +1079,7 @@ test "projects crud over loopback" {
 test "root redirects to the wasm ui and missing static files 404" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
         std.sys.MemFs,
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
@@ -1174,6 +1177,7 @@ test "e2e: wizard progress denominator grows with chaining" {
 test "e2e: state persistence round-trip" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
         std.sys.MemFs,
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),

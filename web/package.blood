@@ -6,7 +6,11 @@ Package {
     src: "."
     entry: "starter.root"
     deps: [
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", branch: "dev", path: "pkg/web" }, caps: [] }
+        // Pinned by rev: blood-web dev HEAD (v4, PR #53) redesigns the island
+        // API — bw_call / View.island / Part replace IslandHost / EffectTable /
+        // bw_* — which this app is built on. Repin when adapting to v4.
+        // Verified with compiler 0.0.27.
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "49f7dca595840836a4edbdd2894113de9f5e3cd0", path: "pkg/web" }, caps: [] }
     ]
     caps: []
     test_caps: []
