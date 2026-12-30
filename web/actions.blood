@@ -1,0 +1,242 @@
+/// Side-effecting actions and the engine boundary (blood-web v4).
+/// Chat-assistant action execution, ruleset validation refresh, /state save
+/// queueing, and /wizard + /chat request builders. The pure engine lives in
+/// expert.blood (staged from server/); these convert the web mirrors.
+namespace starter
+
+// ── Engine boundary conversions (the engine stays pure and shared) ──
+
+fn to_engine_lite(l: Lite) -> app.expert.Literal {
+    app.expert.Literal { atom: l.atom.clone(), negated: l.negated }
+}
+
+fn to_engine_rule(r: Rule) -> app.expert.Rule {
+    let conds: Vec<app.expert.Literal> = []
+    for i in 0..r.conditions.len() {
+        conds.push(to_engine_lite(r.conditions[i]))
+    }
+    app.expert.Rule { name: r.name.clone(), conditions: move conds, conclusion: r.conclusion.clone() }
+}
+
+fn to_engine_rules(rules: Vec<Rule>) -> Vec<app.expert.Rule> {
+    let out: Vec<app.expert.Rule> = []
+    for i in 0..rules.len() {
+        out.push(to_engine_rule(rules[i]))
+    }
+    move out
+}
+
+fn to_engine_kb(s: State) -> app.expert.Knowledge {
+    app.expert.Knowledge { facts: s.facts.clone(), rules: to_engine_rules(s.rules) }
+}
+
+fn from_engine_proof(p: app.expert.ProofStep) -> ProofStep {
+    ProofStep {
+        goal: p.goal.clone(),
+        depth: p.depth,
+        result: p.result.clone(),
+        rule_name: p.rule_name.clone(),
+        detail: p.detail.clone(),
+    }
+}
+
+fn from_engine_warning(w: app.expert.ValidationWarning) -> Warning {
+    Warning { kind: w.kind.clone(), rule_name: w.rule_name.clone(), detail: w.detail.clone() }
+}
+
+fn refresh_validation(mut s: State) {
+    let warnings = app.expert.validate_rules(to_engine_rules(s.rules), s.facts.clone())
+    let mirrored: Vec<Warning> = []
+    for i in 0..warnings.len() {
+        mirrored.push(from_engine_warning(warnings[i]))
+    }
+    s.validation_warnings = move mirrored
+}
+
+/// PUT the ruleset+wizard snapshot to /state (tracked so failures toast).
+fn queue_state_save(mut s: State, mut c: web.Cmds<Msg>) {
+    refresh_validation(mut s)
+    s.state_save_req = .Some(c.fetch(web.Request.put_json("/state", build_snapshot(s))))
+}
+
+// ── Request builders (slice 3) ──
+
+fn wizard_request(s: State, answer: Option<str>) -> WizardRequestWire {
+    WizardRequestWire {
+        intent: s.wizard_intent.clone(),
+        filled_slots: s.wizard_filled_slots.clone(),
+        slot_values: std.json.Value.Null,
+        facts: s.facts.clone(),
+        rules: s.rules.clone(),
+        history: s.wizard_history.clone(),
+        answer: answer.clone(),
+        total_slots: .Some(s.wizard_total_slots),
+    }
+}
+
+fn chat_request(s: State) -> ChatRequestWire {
+    ChatRequestWire { messages: s.chat_messages.clone(), facts: s.facts.clone(), rules: s.rules.clone() }
+}
+
+/// Execute an action returned by the chat assistant. Returns a result message
+/// describing what was done (empty if nothing happened).
+fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg>) -> str {
+    let action_type = match action.get_view("type") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let params = match action.get_view("params") {
+        .Some(v) => v,
+        .None => return "",
+    }
+
+    match action_type {
+        "assert_fact" => {
+            let fact = match params.get_view("fact") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if fact.len() > 0u64 && !s.facts.contains(fact.clone()) {
+                push_undo(mut s)
+                s.facts.push(fact.clone())
+                queue_state_save(mut s, mut c)
+                return "✓ Fact asserted: ${fact}"
+            }
+            return "Fact '${fact}' already exists."
+        },
+        "run_forward" => {
+            let kb = to_engine_kb(s)
+            let result = app.expert.forward_chain(move kb)
+            let new_count = result.facts.len() - s.facts.len()
+            s.derived = result.facts
+            if new_count > 0u64 {
+                return "✓ Forward chaining derived ${new_count} new fact(s)."
+            }
+            return "Forward chaining complete — no new facts derived (fixpoint reached)."
+        },
+        "prove_goal" => {
+            let goal = match params.get_view("goal") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if goal.len() > 0u64 {
+                let kb = to_engine_kb(s)
+                let (result, trace) = app.expert.prove_goal_traced(kb, goal.clone())
+                let trace_len = trace.len()
+                let result_msg = if result {
+                    "✓ Proved: '${goal}' (${trace_len} proof steps — see Rules screen for path)."
+                } else {
+                    "✗ Not proved: '${goal}' (${trace_len} steps attempted)."
+                }
+                s.proof = if result { "Proved" } else { "Not proved" }
+                let steps: Vec<ProofStep> = []
+                for i in 0..trace.len() {
+                    steps.push(from_engine_proof(trace[i]))
+                }
+                s.proof_trace = move steps
+                s.goal = goal
+                return result_msg
+            }
+            return ""
+        },
+        "create_rule" => {
+            let name = match params.get_view("name") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            let conclusion = match params.get_view("conclusion") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            if name.len() > 0u64 && conclusion.len() > 0u64 {
+                let conds: Vec<Lite> = []
+                if params.get_view("conditions") is .Some(conditions) {
+                    if conditions.is_array() {
+                        let arr_len = conditions.len()
+                        for i in 0..arr_len {
+                            if conditions.at_view(i) is .Some(c) {
+                                let atom = match c.get_view("atom") {
+                                    .Some(v) => v.as_str() ?? "",
+                                    .None => "",
+                                }
+                                let negated = match c.get_view("negated") {
+                                    .Some(v) => v.as_bool() ?? false,
+                                    .None => false,
+                                }
+                                if atom.len() > 0u64 {
+                                    conds.push(Lite { atom: atom, negated: negated })
+                                }
+                            }
+                        }
+                    }
+                }
+                if conds.len() > 0u64 {
+                    push_undo(mut s)
+                    let result_msg = "✓ Rule created: '${name}' → ${conclusion}"
+                    s.rules.push(Rule { name: name.clone(), conditions: move conds, conclusion: conclusion })
+                    queue_state_save(mut s, mut c)
+                    show_toast(mut s, "Rule created: ${name}", "success")
+                    return result_msg
+                }
+                return "Rule '${name}' needs at least one condition."
+            }
+            return "Rule needs both a name and a conclusion."
+        },
+        "create_ruleset" => {
+            if params.get_view("rules") is .Some(rules_val) {
+                if rules_val.is_array() {
+                    push_undo(mut s)
+                    let arr_len = rules_val.len()
+                    let created = 0u64
+                    let names: Vec<str> = []
+                    for i in 0..arr_len {
+                        if rules_val.at_view(i) is .Some(r) {
+                            let name = match r.get_view("name") {
+                                .Some(v) => v.as_str() ?? "",
+                                .None => "",
+                            }
+                            let conclusion = match r.get_view("conclusion") {
+                                .Some(v) => v.as_str() ?? "",
+                                .None => "",
+                            }
+                            if name.len() == 0u64 || conclusion.len() == 0u64 { continue }
+                            let conds: Vec<Lite> = []
+                            if r.get_view("conditions") is .Some(conditions) {
+                                if conditions.is_array() {
+                                    let clen = conditions.len()
+                                    for j in 0..clen {
+                                        if conditions.at_view(j) is .Some(c) {
+                                            let atom = match c.get_view("atom") {
+                                                .Some(v) => v.as_str() ?? "",
+                                                .None => "",
+                                            }
+                                            let negated = match c.get_view("negated") {
+                                                .Some(v) => v.as_bool() ?? false,
+                                                .None => false,
+                                            }
+                                            if atom.len() > 0u64 {
+                                                conds.push(Lite { atom: atom, negated: negated })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if conds.len() > 0u64 {
+                                names.push(name.clone())
+                                s.rules.push(Rule { name: name, conditions: move conds, conclusion: conclusion })
+                                created += 1u64
+                            }
+                        }
+                    }
+                    if created > 0u64 {
+                        queue_state_save(mut s, mut c)
+                        return "✓ Created ${created} rule(s): ${std.text.join(names, ", ")}"
+                    }
+                    return "No valid rules found in the ruleset."
+                }
+            }
+            return "Invalid ruleset format."
+        },
+        _ => return "",
+    }
+}
