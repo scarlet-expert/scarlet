@@ -1,0 +1,332 @@
+/// Tests for slice 4: active-project selection and project-scoped state.
+/// Covers two-project isolation, stale-reply rejection by generation
+/// identity, unsaved-changes switch confirmation, import/export scoping,
+/// offline/error states, and client-only content partitioning on switches.
+namespace starter
+
+priv const PS_PROJECTS: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null},{\"id\":2,\"name\":\"Beta\",\"status\":\"active\",\"due\":null}]"
+
+priv const PS_SNAP_A: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const PS_SNAP_B: str = "{\"facts\":[\"beta_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+/// Boot with two projects; answers the auto-selected first project's state
+/// load with snap_a. Project 2's snapshot is replied on demand.
+priv fn ps_boot(mut t: web.TestApp<State, Msg>, snap_a: str) {
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, PS_PROJECTS)
+        }
+    }
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == "/projects/1/state" {
+            t.reply_text(id, 200u16, snap_a)
+        }
+    }
+}
+
+/// Find a pending fetch by exact URL.
+priv fn ps_find(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> {
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == url { return .Some(id) }
+    }
+    .None
+}
+
+/// Select a project and reply its state load with the given snapshot.
+/// Requires a clean switch (no unsaved changes), otherwise no load fires.
+priv fn ps_select(mut t: web.TestApp<State, Msg>, id: u64, snap: str) {
+    t.send(.SelectProject(id))
+    let url = "/projects/${id}/state"
+    match ps_find(t, url) {
+        .Some(rid) => { t.reply_text(rid, 200u16, snap) },
+        .None => { assert false },
+    }
+}
+
+test "two projects render and mutate independent state" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    assert t.state().active_project_id == 1u64
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("alpha_fact")
+    // Switch to project 2: its own snapshot loads.
+    ps_select(mut t, 2u64, PS_SNAP_B)
+    assert t.state().active_project_id == 2u64
+    let html = t.render_html()
+    assert html.contains("beta_fact")
+    assert html.contains("alpha_fact") == false
+    // Mutate project 2: the save targets project 2's endpoint only.
+    t.send(.FactInput("beta_new"))
+    t.send(.AssertFact)
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_text(rid, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("beta_new")
+    // Switch back: project 1 still has only its own fact.
+    ps_select(mut t, 1u64, PS_SNAP_A)
+    let back = t.render_html()
+    assert back.contains("alpha_fact")
+    assert back.contains("beta_new") == false
+    assert back.contains("beta_fact") == false
+}
+
+test "stale replies from a previous project are ignored after a switch" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    let old_gen = t.state().project_gen
+    t.send(.Go(.Rules))
+    t.send(.FactInput("draft_a"))
+    t.send(.AssertFact)
+    // Save for project 1 in flight: the switch asks for confirmation first.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    assert t.state().active_project_id == 1u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    assert t.state().project_gen > old_gen
+    // (a) The old save reply arrives after the switch: routed through the
+    // flight registry, rejected as stale (entry cleared), state untouched.
+    let all = t.fetches().to_vec()
+    for i in 0..all.len() {
+        let (id, req) = all[i]
+        if req.url == "/projects/1/state" && req.method == .Put {
+            t.reply_text(id, 200u16, "")
+        }
+    }
+    assert t.state().active_project_id == 2u64
+    assert t.state().save_failed == false
+    // (b) Crafted stale messages carrying project 1's generation must not
+    // mutate project 2's state; the generation check rejects them.
+    let stale_snap = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(PS_SNAP_A) }
+    t.send(.StateLoaded(old_gen, .Ok(move stale_snap)))
+    let stale_save = web.Response { status: 200u16, headers: [], body: [] }
+    t.send(.StateSaved(old_gen, 1u64, .Ok(move stale_save)))
+    assert t.state().save_failed == false
+    let html = t.render_html()
+    assert html.contains("alpha_fact") == false
+    assert html.contains("draft_a") == false
+    // The real project-2 load still applies.
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_text(rid, 200u16, PS_SNAP_B) },
+        .None => { assert false },
+    }
+    let loaded = t.render_html()
+    assert loaded.contains("beta_fact")
+    assert loaded.contains("alpha_fact") == false
+}
+
+test "switching with unsaved changes cannot cross-contaminate snapshots" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    t.send(.Go(.Rules))
+    t.send(.FactInput("draft_a"))
+    t.send(.AssertFact)
+    // Save in flight: selecting another project asks first, no fetch fires.
+    let before = t.fetches().len()
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    assert t.state().active_project_id == 1u64
+    assert t.fetches().len() == before
+    assert t.render_html().contains("Switch anyway")
+    // Cancel keeps project 1 active.
+    t.send(.CancelSwitch)
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 1u64
+    // Confirm switches; the in-flight save keeps project 1's own endpoint.
+    t.send(.SelectProject(2u64))
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    let all = t.fetches().to_vec()
+    let puts_to_1 = 0u64
+    let puts_to_2 = 0u64
+    for i in 0..all.len() {
+        let (_id, req) = all[i]
+        if req.method == .Put {
+            if req.url == "/projects/1/state" { puts_to_1 += 1u64 }
+            if req.url == "/projects/2/state" { puts_to_2 += 1u64 }
+        }
+    }
+    assert puts_to_1 == 1u64
+    assert puts_to_2 == 0u64
+    // Project 2's load applies only project 2's snapshot.
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_text(rid, 200u16, PS_SNAP_B) },
+        .None => { assert false },
+    }
+    let html = t.render_html()
+    assert html.contains("beta_fact")
+    assert html.contains("draft_a") == false
+    assert html.contains("alpha_fact") == false
+    // Failed-save variant: a save error marks the project dirty and the next
+    // switch asks again; confirming clears the dirty flag.
+    t.send(.FactInput("draft_b"))
+    t.send(.AssertFact)
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_error(rid, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().save_failed == true
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 1u64
+    assert t.state().active_project_id == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 1u64
+    assert t.state().save_failed == false
+}
+
+test "import and export affect only the active project" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    let imported = "{\"facts\":[\"imported_x\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+    t.send(.Go(.Settings))
+    t.send(.ImportText(imported))
+    t.send(.ImportState)
+    // The import saves to project 1's endpoint only.
+    match ps_find(t, "/projects/1/state") {
+        .Some(rid) => {
+            let pending = t.pending_fetches()
+            let is_put = false
+            for i in 0..pending.len() {
+                let (pid, req) = pending[i]
+                if pid == rid { is_put = req.method == .Put }
+            }
+            assert is_put
+            t.reply_text(rid, 200u16, "")
+        },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("State imported")
+    // Export carries the active project's snapshot.
+    let html = t.render_html()
+    assert html.contains("imported_x")
+    // Switch to project 2: its snapshot is untouched by project 1's import.
+    ps_select(mut t, 2u64, PS_SNAP_B)
+    t.send(.Go(.Rules))
+    let html2 = t.render_html()
+    assert html2.contains("beta_fact")
+    assert html2.contains("imported_x") == false
+    // Export on project 2 carries project 2's snapshot only.
+    t.send(.Go(.Settings))
+    let html3 = t.render_html()
+    assert html3.contains("beta_fact")
+    assert html3.contains("imported_x") == false
+}
+
+test "offline and error states render and all screens still work" {
+    let t = web.TestApp.new(app(), ())?
+    // Projects list offline.
+    let (list_id, _r) = t.fetches()[0u64]
+    t.reply_error(list_id, .Offline)
+    assert t.render_html().contains("Offline — server unreachable")
+    // Retry fires a fresh list fetch; an HTTP error shows the error state.
+    t.send(.RetryProjects)
+    match ps_find(t, "/projects") {
+        .Some(rid) => { t.reply_text(rid, 500u16, "boom") },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("Projects error: HTTP 500")
+    // Retry succeeds: auto-select fires the first project's state load.
+    t.send(.RetryProjects)
+    match ps_find(t, "/projects") {
+        .Some(rid) => { t.reply_text(rid, 200u16, PS_PROJECTS) },
+        .None => { assert false },
+    }
+    match ps_find(t, "/projects/1/state") {
+        .Some(rid) => { t.reply_error(rid, .Offline) },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("Project state offline")
+    // A 404 on another project's state load shows the HTTP error state.
+    t.send(.SelectProject(2u64))
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_text(rid, 404u16, "") },
+        .None => { assert false },
+    }
+    assert t.render_html().contains("Project state error: HTTP 404")
+    // All screens still render.
+    t.send(.Go(.Wizard))
+    assert t.render_html().contains("Guided Wizard")
+    t.send(.Go(.Assistant))
+    assert t.render_html().contains("Assistant")
+    t.send(.Go(.Settings))
+    assert t.render_html().contains("Settings")
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("Rules — Admin Console")
+    t.send(.Go(.Projects))
+    assert t.render_html().contains("Projects")
+}
+
+test "project switch clears assistant history, drafts, and undo stacks" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    // Build chat history and an unsent draft on project 1.
+    t.send(.Go(.Assistant))
+    t.send(.ChatInput("secret alpha question"))
+    t.send(.ChatSend)
+    match ps_find(t, "/chat") {
+        .Some(rid) => { t.reply_text(rid, 200u16, "{\"message\":\"alpha reply\",\"action\":null,\"error\":null}") },
+        .None => { assert false },
+    }
+    t.send(.ChatInput("unsent draft"))
+    assert t.render_html().contains("alpha reply")
+    // Push an undo snapshot, then settle its save so the switch is clean.
+    t.send(.Go(.Rules))
+    t.send(.LoadExample)
+    match ps_find(t, "/projects/1/state") {
+        .Some(rid) => { t.reply_text(rid, 200u16, "") },
+        .None => { assert false },
+    }
+    ps_select(mut t, 2u64, PS_SNAP_B)
+    // No assistant content from project 1 leaks into project 2.
+    t.send(.Go(.Assistant))
+    let html = t.render_html()
+    assert html.contains("alpha reply") == false
+    assert html.contains("secret alpha question") == false
+    assert html.contains("unsent draft") == false
+    // The undo stack was cleared: Undo changes nothing and fires no save.
+    t.send(.Go(.Settings))
+    let before = t.fetches().len()
+    t.send(.Undo)
+    assert t.fetches().len() == before
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("Rules (0)")
+}
+
+test "re-selecting the active project is a no-op" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    let gen = t.state().project_gen
+    let before = t.fetches().len()
+    t.send(.SelectProject(1u64))
+    assert t.fetches().len() == before
+    assert t.state().active_project_id == 1u64
+    assert t.state().project_gen == gen
+}
+
+test "deleting the active project selects the first remaining project" {
+    let t = web.TestApp.new(app(), ())?
+    ps_boot(mut t, PS_SNAP_A)
+    t.send(.Delete(1u64))
+    t.send(.Delete(1u64))
+    match ps_find(t, "/projects/1") {
+        .Some(rid) => { t.reply_text(rid, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().active_project_id == 2u64
+    match ps_find(t, "/projects/2/state") {
+        .Some(rid) => { t.reply_text(rid, 200u16, PS_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.Go(.Rules))
+    let html = t.render_html()
+    assert html.contains("beta_fact")
+    assert html.contains("alpha_fact") == false
+}

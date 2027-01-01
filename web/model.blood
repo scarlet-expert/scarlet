@@ -1,12 +1,14 @@
 /// State and types for the Scarlet island (blood-web v4).
 /// Pure data. State derives web.Wire (+ Default) for the v4 dispatch bounds
 /// (S: Wire + Storable); wire mirrors keep JSON field names identical to the
-/// server API and the pure engine so /projects, /state, /wizard, /chat and
-/// /fixture/golden stay compatible. The engine (server/expert.blood) stays
-/// pure and shared; conversions happen at the engine boundary in reduce.blood.
+/// server API and the pure engine so /projects, /projects/{id}/state, /wizard,
+/// /chat and /fixture/golden stay compatible. The engine (server/expert.blood)
+/// stays pure and shared; conversions happen at the engine boundary in
+/// reduce.blood.
 ///
 /// Migration slices: 1 = shell + Projects, 2 = Rules, 3 = Wizard/Assistant/
-/// Settings (this file carries all three; reduce/draw implement them in order).
+/// Settings, 4 = active-project selection with project-scoped state
+/// (this file carries all four; reduce/draw implement them in order).
 namespace starter
 
 @derive(Copy, Eq, Show, Default, web.Wire)
@@ -186,6 +188,16 @@ pub fn build_snapshot(s: State) -> StateSnapshot {
     }
 }
 
+/// An in-flight PUT to a project's state endpoint. The registry lives in
+/// State and survives project switches (generations), so two PUTs to the same
+/// endpoint can never overlap: a newer save waits for the older one's reply.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct SaveFlight {
+    pub project_id: u64
+    pub gen: u64
+    pub req: web.RequestId
+}
+
 /// A condition being drafted in the rule builder.
 @derive(Eq, Show, Default, web.Wire)
 pub struct ConditionDraft {
@@ -209,6 +221,29 @@ pub struct State {
     pub save_req: Option<web.RequestId> = .None
     pub delete_req: Option<web.RequestId> = .None
     pub projects_status: str = ""
+    // Active project (slice 4): session-local selection, project-scoped state.
+    // project_gen increments on every switch; each project-scoped request
+    // stores the generation it was issued under ( *_req_gen ) and its reply
+    // message carries that generation so handlers can reject stale replies
+    // after a switch. 0 = no active project.
+    pub active_project_id: u64 = 0u64
+    pub project_gen: u64 = 0u64
+    pub pending_switch: u64 = 0u64
+    pub state_status: str = ""
+    pub save_failed: bool = false
+    // True when snapshot-backed fields were mutated without a confirmed save
+    // (no active project, mutations coalesced behind an in-flight save, or a
+    // failed save). Switching asks before discarding dirty fields.
+    pub state_dirty: bool = false
+    // In-flight PUTs to project state endpoints, keyed by project and kept
+    // across switches: saves to one endpoint stay serialized per project
+    // even across generations (see project_state.blood).
+    pub save_flights: Vec<SaveFlight> = []
+    pub state_req_gen: u64 = 0u64
+    pub fixture_req_gen: u64 = 0u64
+    pub wizard_req_gen: u64 = 0u64
+    pub chat_req_gen: u64 = 0u64
+    pub batch_req_gen: u64 = 0u64
     // Rules (slice 2)
     pub facts: Vec<str> = []
     pub rules: Vec<Rule> = []
@@ -229,7 +264,6 @@ pub struct State {
     pub sandbox_expanded: bool = false
     pub fixture_req: Option<web.RequestId> = .None
     pub state_req: Option<web.RequestId> = .None
-    pub state_save_req: Option<web.RequestId> = .None
     // Wizard (slice 3)
     pub wizard_intent: str = ""
     pub wizard_total_slots: u64 = 3u64
@@ -263,7 +297,9 @@ pub struct State {
 
 /// Messages carry payloads in v4 (no Copy bound); input values arrive via
 /// view closures (v.field { move val => .DraftName(move val) }) and async
-/// replies arrive as messages routed by listen().
+/// replies arrive as messages routed by listen(). Project-scoped reply
+/// messages carry the generation their request was issued under so handlers
+/// can reject stale replies after a project switch.
 @derive(Eq, Show)
 pub enum Msg {
     Go(Screen)
@@ -279,12 +315,22 @@ pub enum Msg {
     ProjectsLoaded(Result<web.Response, web.NetError>)
     ProjectSaved(Result<web.Response, web.NetError>)
     ProjectDeleted(Result<web.Response, web.NetError>)
+    // Active project (slice 4)
+    SelectProject(u64)
+    ConfirmSwitch
+    CancelSwitch
+    RetryProjects
+    /// Re-issue the active project's state load after a failed load
+    /// (sidebar Retry button); no-op unless the load actually failed.
+    RetryStateLoad
     // Rules (slice 2)
     LoadExample
     LoadDemo
-    FixtureLoaded(Result<web.Response, web.NetError>)
-    StateLoaded(Result<web.Response, web.NetError>)
-    StateSaved(Result<web.Response, web.NetError>)
+    FixtureLoaded(u64, Result<web.Response, web.NetError>)
+    StateLoaded(u64, Result<web.Response, web.NetError>)
+    /// (generation, project_id, reply) — project_id identifies the save flight
+    /// in the registry, which survives switches; gen rejects stale replies.
+    StateSaved(u64, u64, Result<web.Response, web.NetError>)
     FactInput(str)
     AssertFact
     RuleName(str)
@@ -312,11 +358,11 @@ pub enum Msg {
     WizardInput(str)
     WizardSubmit
     WizardBack
-    WizardLoaded(Result<web.Response, web.NetError>)
+    WizardLoaded(u64, Result<web.Response, web.NetError>)
     // Assistant (slice 3)
     ChatInput(str)
     ChatSend
-    ChatLoaded(Result<web.Response, web.NetError>)
+    ChatLoaded(u64, Result<web.Response, web.NetError>)
     // Settings (slice 3)
     ImportText(str)
     ImportState
@@ -324,7 +370,7 @@ pub enum Msg {
     Redo
     BatchImportText(str)
     BatchImportRun
-    BatchLoaded(Result<web.Response, web.NetError>)
+    BatchLoaded(u64, Result<web.Response, web.NetError>)
     // Shared
     DismissToast(u64)
     Noop
@@ -345,6 +391,18 @@ pub fn init(move _p: ()) -> State {
         save_req: .None,
         delete_req: .None,
         projects_status: "",
+        active_project_id: 0u64,
+        project_gen: 0u64,
+        pending_switch: 0u64,
+        state_status: "",
+        save_failed: false,
+        state_dirty: false,
+        save_flights: [],
+        state_req_gen: 0u64,
+        fixture_req_gen: 0u64,
+        wizard_req_gen: 0u64,
+        chat_req_gen: 0u64,
+        batch_req_gen: 0u64,
         facts: [],
         rules: [],
         derived: [],
@@ -364,7 +422,6 @@ pub fn init(move _p: ()) -> State {
         sandbox_expanded: false,
         fixture_req: .None,
         state_req: .None,
-        state_save_req: .None,
         wizard_intent: "",
         wizard_total_slots: 3u64,
         wizard_question: .None,

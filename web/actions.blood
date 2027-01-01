@@ -1,6 +1,6 @@
 /// Side-effecting actions and the engine boundary (blood-web v4).
-/// Chat-assistant action execution, ruleset validation refresh, /state save
-/// queueing, and /wizard + /chat request builders. The pure engine lives in
+/// Chat-assistant action execution, ruleset validation refresh, project-scoped
+/// state save queueing, and /wizard + /chat request builders. The pure engine lives in
 /// expert.blood (staged from server/); these convert the web mirrors.
 namespace starter
 
@@ -53,10 +53,41 @@ fn refresh_validation(mut s: State) {
     s.validation_warnings = move mirrored
 }
 
-/// PUT the ruleset+wizard snapshot to /state (tracked so failures toast).
+/// Issue a PUT of the current snapshot to the active project's state
+/// endpoint. Called only when no PUT to this endpoint is in flight under any
+/// generation (save_flights registry) and no load is unresolved, so PUTs to
+/// one endpoint reach the server strictly one at a time in issue order —
+/// within a project an older snapshot cannot land after a newer one. No
+/// ordering is claimed across different projects' endpoints. The issued PUT
+/// captures the current snapshot, so the dirty flag clears optimistically; a
+/// mutation during flight re-marks it and a failure sets it again.
+fn issue_state_save(mut s: State, mut c: web.Cmds<Msg>) {
+    let url = project_state_url(s.active_project_id)
+    let req = c.fetch(web.Request.put_json(url, build_snapshot(s)))
+    s.save_flights.push(SaveFlight { project_id: s.active_project_id, gen: s.project_gen, req: req })
+    s.state_dirty = false
+    s.save_failed = false
+}
+
+/// Mark the snapshot dirty and persist it to the active project's endpoint.
+/// Saves are serialized per endpoint across generations: when a PUT to this
+/// project is already in flight (any generation, tracked in save_flights), no
+/// second PUT fires — handle_state_saved issues the follow-up PUT with the
+/// newest snapshot once that reply arrives. While the active project's load
+/// is unresolved — in flight, dropped as a conflict, OR failed (offline,
+/// HTTP error, decode error, timeout) — the PUT is deferred too, so a save
+/// is never built from partially loaded or cleared, unloaded state. With no active project there is no endpoint: the
+/// mutation stays dirty (tracked, never silently lost) and no persistence is
+/// claimed. The flight is stamped with the current generation so a stale save
+/// reply from a previously selected project only clears its registry entry in
+/// handle_state_saved.
 fn queue_state_save(mut s: State, mut c: web.Cmds<Msg>) {
     refresh_validation(mut s)
-    s.state_save_req = .Some(c.fetch(web.Request.put_json("/state", build_snapshot(s))))
+    s.state_dirty = true
+    if s.active_project_id == 0u64 { return }
+    if load_unresolved(s) { return }
+    if save_in_flight(s, s.active_project_id) { return }
+    issue_state_save(mut s, mut c)
 }
 
 // ── Request builders (slice 3) ──
@@ -84,6 +115,15 @@ fn execute_chat_action(mut s: State, action: std.json.Value, mut c: web.Cmds<Msg
     let action_type = match action.get_view("type") {
         .Some(v) => v.as_str() ?? "",
         .None => "",
+    }
+    // Reply-driven mutation guard: after a failed project-state load, refuse
+    // snapshot-backed actions — applying them to cleared, unloaded state
+    // could let a later PUT wipe the server snapshot. Non-persisting actions
+    // (run_forward, prove_goal) only touch display fields and stay allowed.
+    if load_failed(s) {
+        if action_type == "assert_fact" || action_type == "create_rule" || action_type == "create_ruleset" {
+            return "Project state failed to load — reload it (Retry in the sidebar) before applying assistant actions"
+        }
     }
     let params = match action.get_view("params") {
         .Some(v) => v,

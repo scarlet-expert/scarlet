@@ -1,10 +1,13 @@
 /// Reducer (blood-web v4): on(s, msg, cmds) — no Event param, no bool return.
 /// Async replies arrive as ordinary messages via listen() subscriptions.
 /// Persistence goes through the server API (v4 has no storage commands):
-/// projects via /projects, ruleset+wizard state via GET/PUT /state, assistant
-/// and wizard turns via /chat and /wizard.
-/// Migration slices 1 (Projects), 2 (Rules), 3 (Wizard/Assistant/Settings).
-/// Side-effecting actions and engine conversions live in actions.blood.
+/// projects via /projects, ruleset+wizard state via GET/PUT
+/// /projects/{id}/state for the active project (slice 4; selection helpers and
+/// the state load/save handlers live in project_state.blood), assistant and
+/// wizard turns via /chat and /wizard.
+/// Migration slices 1 (Projects), 2 (Rules), 3 (Wizard/Assistant/Settings),
+/// 4 (active-project selection). Side-effecting actions and engine conversions
+/// live in actions.blood.
 namespace starter
 
 fn show_toast(mut s: State, move msg: str, move kind: str) {
@@ -71,7 +74,6 @@ fn apply_snapshot(mut s: State, move snap: StateSnapshot) {
 pub fn on_mount(mut s: State, _env: web.Env, mut c: web.Cmds<Msg>) {
     s.projects_status = "loading"
     s.list_req = .Some(c.fetch(web.Request.get("/projects")))
-    s.state_req = .Some(c.fetch(web.Request.get("/state")))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
@@ -123,6 +125,35 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .CancelProjectDelete => { s.confirm_project_delete = 0u64 },
         .CancelEdit => { reset_draft(mut s) },
+        // ── Active project (slice 4) ──
+        .SelectProject(id) => {
+            if id != s.active_project_id {
+                if has_unsaved_changes(s) {
+                    // Unsaved changes exist (dirty fields, a save in flight,
+                    // or a failed save — including mutations made with no
+                    // active project): ask before switching so local changes
+                    // can never be silently discarded or land in another
+                    // project.
+                    s.pending_switch = id
+                } else {
+                    switch_project(mut s, id, mut c)
+                }
+            }
+        },
+        .ConfirmSwitch => {
+            if s.pending_switch != 0u64 {
+                let id = s.pending_switch
+                switch_project(mut s, id, mut c)
+            }
+        },
+        .CancelSwitch => { s.pending_switch = 0u64 },
+        .RetryProjects => {
+            if !s.list_req.is_some() {
+                s.projects_status = "loading"
+                s.list_req = .Some(c.fetch(web.Request.get("/projects")))
+            }
+        },
+        .RetryStateLoad => { retry_state_load(mut s, mut c) },
         .ProjectsLoaded(res) => {
             s.list_req = .None
             match res {
@@ -142,6 +173,18 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                                     }
                                 }
                                 s.projects_status = ""
+                                // Auto-select the first project when none is active
+                                // (mount, retry, or the active project was deleted).
+                                // Local mutations made with no active project are
+                                // dirty: ask before the selection clears them.
+                                if s.active_project_id == 0u64 && s.projects.len() > 0u64 {
+                                    let first = s.projects[0u64].id
+                                    if has_unsaved_changes(s) {
+                                        s.pending_switch = first
+                                    } else {
+                                        switch_project(mut s, first, mut c)
+                                    }
+                                }
                             },
                             .Err(_) => {
                                 s.projects_status = "bad response"
@@ -150,8 +193,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                         }
                     }
                 },
-                .Err(_) => {
-                    s.projects_status = "offline"
+                .Err(e) => {
+                    match e {
+                        .Offline => { s.projects_status = "offline" },
+                        .Status(code, _) => { s.projects_status = "HTTP ${code}" },
+                        _ => { s.projects_status = "error" },
+                    }
                     show_toast(mut s, "Could not reach the server — projects not loaded", "error")
                 },
             }
@@ -178,6 +225,19 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                                 if p.id >= s.next_id { s.next_id = p.id + 1u64 }
                                 s.projects_status = ""
                                 reset_draft(mut s)
+                                // A newly created project becomes active when no
+                                // project is selected yet. Switch first: the
+                                // switch clears project-scoped state (including
+                                // toasts), so the confirmation toast comes after.
+                                // Dirty local mutations (no active project) ask
+                                // first instead of being silently cleared.
+                                if !was_editing && s.active_project_id == 0u64 {
+                                    if has_unsaved_changes(s) {
+                                        s.pending_switch = p.id
+                                    } else {
+                                        switch_project(mut s, p.id, mut c)
+                                    }
+                                }
                                 show_toast(mut s, if was_editing { "Project updated" } else { "Project added" }, "success")
                             },
                             .Err(_) => {
@@ -206,6 +266,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                         }
                         s.projects = move kept
                         if s.editing == id { reset_draft(mut s) }
+                        if s.pending_switch == id { s.pending_switch = 0u64 }
+                        if s.active_project_id == id {
+                            // The active project is gone: drop its scope and
+                            // select the first remaining project, if any.
+                            s.active_project_id = 0u64
+                            reset_project_scope(mut s)
+                            s.state_status = ""
+                            if s.projects.len() > 0u64 {
+                                let first = s.projects[0u64].id
+                                switch_project(mut s, first, mut c)
+                            } else {
+                                s.project_gen += 1u64
+                            }
+                        }
                         s.pending_delete = 0u64
                         s.projects_status = ""
                         show_toast(mut s, "Project deleted", "info")
@@ -224,6 +298,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         // ── Rules (slice 2) ──
         .LoadExample => {
+            if reject_while_loading(mut s) { return }
             push_undo(mut s)
             s.facts.push("rainy")
             let wet: Vec<Lite> = []
@@ -236,9 +311,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             show_toast(mut s, "Example rules added", "success")
         },
         .LoadDemo => {
+            if reject_while_loading(mut s) { return }
             s.fixture_req = .Some(c.fetch(web.Request.get("/fixture/golden")))
+            s.fixture_req_gen = s.project_gen
         },
-        .FixtureLoaded(res) => {
+        .FixtureLoaded(gen, res) => {
+            if stale_reply(s, gen) { return }
             s.fixture_req = .None
             match res {
                 .Ok(reply) => {
@@ -248,6 +326,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                     } else {
                         match reply.json<KnowledgeWire>() {
                             .Ok(kb) => {
+                                // Reply-driven mutation: after a failed load,
+                                // refuse to apply it to cleared, unloaded state.
+                                if reject_reply_after_failed_load(mut s) { return }
                                 push_undo(mut s)
                                 s.facts = move kb.facts
                                 s.rules = move kb.rules
@@ -265,30 +346,11 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 .Err(_) => { show_toast(mut s, "Could not reach the server — demo not loaded", "error") },
             }
         },
-        .StateLoaded(res) => {
-            s.state_req = .None
-            match res {
-                .Ok(reply) => {
-                    let status = reply.status
-                    if status == 200u16 {
-                        match reply.json<StateSnapshot>() {
-                            .Ok(snap) => { apply_snapshot(mut s, move snap) },
-                            .Err(_) => { show_toast(mut s, "Could not read the state response", "error") },
-                        }
-                    }
-                },
-                .Err(_) => {}, // offline: keep current state; the projects arm toasts
-            }
-        },
-        .StateSaved(res) => {
-            s.state_save_req = .None
-            match res {
-                .Ok(_) => {},
-                .Err(_) => { show_toast(mut s, "Could not save state — is the server running?", "error") },
-            }
-        },
+        .StateLoaded(gen, res) => { handle_state_loaded(mut s, gen, move res) },
+        .StateSaved(gen, pid, res) => { handle_state_saved(mut s, gen, pid, move res, mut c) },
         .FactInput(val) => { s.fact_input = move val },
         .AssertFact => {
+            if reject_while_loading(mut s) { return }
             if s.fact_input.trim().is_empty() {
                 show_toast(mut s, "Type a fact first", "info")
             } else if s.facts.contains(s.fact_input.clone()) {
@@ -327,6 +389,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Conclusion(val) => { s.conclusion = move val },
         .AddRule => {
+            if reject_while_loading(mut s) { return }
             let conds: Vec<Lite> = []
             for i in 0..s.conditions.len() {
                 let condition = s.conditions[i]
@@ -369,6 +432,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             }
         },
         .DeleteRule(i) => {
+            if reject_while_loading(mut s) { return }
             if i < s.rules.len() {
                 push_undo(mut s)
                 let kept: Vec<Rule> = []
@@ -427,12 +491,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             s.sandbox_results = result.facts
         },
         // ── Wizard (slice 3) ──
-        .WizardIntentInput(val) => { s.wizard_intent = move val },
+        .WizardIntentInput(val) => {
+            if reject_while_loading(mut s) { return }
+            // wizard_intent is snapshot-backed: persist every edit (saves are
+            // serialized per endpoint, so keystrokes during a flight coalesce
+            // into one follow-up PUT).
+            s.wizard_intent = move val
+            queue_state_save(mut s, mut c)
+        },
         .WizardTotalSlots(val) => {
             let n = std.num.parse_u64(val) ?? 3u64
             s.wizard_total_slots = if n == 0u64 { 3u64 } else { n }
         },
         .WizardStart => {
+            if reject_while_loading(mut s) { return }
             if !s.wizard_pending {
                 s.wizard_pending = true
                 s.wizard_error = ""
@@ -442,20 +514,27 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 s.wizard_trace = []
                 s.wizard_question = .None
                 s.wizard_progress = WizardProgress { current: 0u64, total: s.wizard_total_slots }
+                // The reset touches snapshot-backed fields: persist it so a
+                // failed start cannot diverge from the server silently.
+                queue_state_save(mut s, mut c)
                 s.wizard_req = .Some(c.fetch(web.Request.post_json("/wizard", wizard_request(s, .None))))
+                s.wizard_req_gen = s.project_gen
             }
         },
         .WizardInput(val) => { s.wizard_input = move val },
         .WizardSubmit => {
+            if reject_while_loading(mut s) { return }
             if !s.wizard_pending && !s.wizard_input.trim().is_empty() {
                 s.wizard_pending = true
                 s.wizard_error = ""
                 let answer = s.wizard_input.clone()
                 s.wizard_req = .Some(c.fetch(web.Request.post_json("/wizard", wizard_request(s, .Some(move answer)))))
+                s.wizard_req_gen = s.project_gen
                 s.wizard_input = ""
             }
         },
         .WizardBack => {
+            if reject_while_loading(mut s) { return }
             if s.wizard_history.len() > 1u64 {
                 let _ = s.wizard_history.pop() ?? WizardQA { question: "", answer: "", slot_name: "" }
                 let last_idx = s.wizard_history.len() - 1u64
@@ -471,9 +550,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 s.wizard_done = false
                 s.wizard_error = ""
                 s.wizard_progress = WizardProgress { current: s.wizard_filled_slots.len(), total: s.wizard_total_slots }
+                // Back rewrites snapshot-backed wizard fields: persist them.
+                queue_state_save(mut s, mut c)
             }
         },
-        .WizardLoaded(res) => {
+        .WizardLoaded(gen, res) => {
+            if stale_reply(s, gen) { return }
             s.wizard_req = .None
             s.wizard_pending = false
             match res {
@@ -488,6 +570,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                                 if err is .Some(e) {
                                     s.wizard_error = move e
                                 } else {
+                                    // Reply-driven mutation: after a failed
+                                    // load, refuse to apply it to cleared state.
+                                    if reject_reply_after_failed_load(mut s) { return }
                                     s.wizard_error = ""
                                     s.wizard_question = wr.question.clone()
                                     s.wizard_progress = wr.progress
@@ -509,15 +594,18 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         // ── Assistant (slice 3) ──
         .ChatInput(val) => { s.chat_input = move val },
         .ChatSend => {
+            if reject_while_loading(mut s) { return }
             if !s.chat_pending && !s.chat_input.trim().is_empty() {
                 s.chat_pending = true
                 let content = s.chat_input.clone()
                 s.chat_messages.push(ChatMessage { role: "user", content: move content })
                 s.chat_input = ""
                 s.chat_req = .Some(c.fetch(web.Request.post_json("/chat", chat_request(s))))
+                s.chat_req_gen = s.project_gen
             }
         },
-        .ChatLoaded(res) => {
+        .ChatLoaded(gen, res) => {
+            if stale_reply(s, gen) { return }
             s.chat_req = .None
             s.chat_pending = false
             match res {
@@ -554,6 +642,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         // ── Settings (slice 3) ──
         .ImportText(val) => { s.import_text = move val },
         .ImportState => {
+            if reject_while_loading(mut s) { return }
             if s.import_text.trim().is_empty() {
                 show_toast(mut s, "Paste exported state JSON first", "info")
             } else {
@@ -570,6 +659,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             }
         },
         .Undo => {
+            if reject_while_loading(mut s) { return }
             if s.undo_stack.len() > 0u64 {
                 s.redo_stack.push(build_snapshot(s))
                 let snap = s.undo_stack.pop() ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
@@ -578,6 +668,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             }
         },
         .Redo => {
+            if reject_while_loading(mut s) { return }
             if s.redo_stack.len() > 0u64 {
                 s.undo_stack.push(build_snapshot(s))
                 let snap = s.redo_stack.pop() ?? StateSnapshot { facts: [], rules: [], wizard_intent: "", wizard_filled_slots: [], wizard_history: [], wizard_done: false }
@@ -587,6 +678,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .BatchImportText(val) => { s.batch_import_text = move val },
         .BatchImportRun => {
+            if reject_while_loading(mut s) { return }
             if !s.batch_pending && !s.batch_import_text.trim().is_empty() {
                 s.batch_pending = true
                 let text = s.batch_import_text.clone()
@@ -597,10 +689,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 }]
                 let body = ChatRequestWire { messages: move messages, facts: s.facts.clone(), rules: s.rules.clone() }
                 s.batch_req = .Some(c.fetch(web.Request.post_json("/chat", body)))
+                s.batch_req_gen = s.project_gen
                 show_toast(mut s, "Batch import started...", "info")
             }
         },
-        .BatchLoaded(res) => {
+        .BatchLoaded(gen, res) => {
+            if stale_reply(s, gen) { return }
             s.batch_req = .None
             s.batch_pending = false
             match res {
@@ -644,7 +738,10 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
 
 /// Subscriptions: route each in-flight request's reply to its message, and
 /// auto-expire the toast with a declarative timer (keyed by toast_seq so a
-/// stale timer cannot clear a newer toast).
+/// stale timer cannot clear a newer toast). Project-scoped reply messages
+/// carry the generation their request was issued under (captured here from
+/// the stored *_req_gen or the save-flight registry), so handlers can reject
+/// stale replies after a project switch.
 pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     if s.list_req is .Some(id) {
         sub.response(id, { move r => .ProjectsLoaded(move r) })
@@ -656,22 +753,34 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
         sub.response(id, { move r => .ProjectDeleted(move r) })
     }
     if s.state_req is .Some(id) {
-        sub.response(id, { move r => .StateLoaded(move r) })
+        let gen = s.state_req_gen
+        sub.response(id, { move r => .StateLoaded(gen, move r) })
     }
-    if s.state_save_req is .Some(id) {
-        sub.response(id, { move r => .StateSaved(move r) })
+    // Save replies route through the cross-generation flight registry, so a
+    // PUT issued under an earlier generation still delivers its reply (which
+    // only clears that registry entry) instead of becoming unrouted.
+    for i in 0..s.save_flights.len() {
+        let flight = s.save_flights[i]
+        let req = flight.req
+        let gen = flight.gen
+        let pid = flight.project_id
+        sub.response(req, { move r => .StateSaved(gen, pid, move r) })
     }
     if s.fixture_req is .Some(id) {
-        sub.response(id, { move r => .FixtureLoaded(move r) })
+        let gen = s.fixture_req_gen
+        sub.response(id, { move r => .FixtureLoaded(gen, move r) })
     }
     if s.wizard_req is .Some(id) {
-        sub.response(id, { move r => .WizardLoaded(move r) })
+        let gen = s.wizard_req_gen
+        sub.response(id, { move r => .WizardLoaded(gen, move r) })
     }
     if s.chat_req is .Some(id) {
-        sub.response(id, { move r => .ChatLoaded(move r) })
+        let gen = s.chat_req_gen
+        sub.response(id, { move r => .ChatLoaded(gen, move r) })
     }
     if s.batch_req is .Some(id) {
-        sub.response(id, { move r => .BatchLoaded(move r) })
+        let gen = s.batch_req_gen
+        sub.response(id, { move r => .BatchLoaded(gen, move r) })
     }
     if s.toast.len() > 0u64 {
         sub.after("toast-${s.toast_seq}", std.time.millis(4000), .DismissToast(s.toast_seq))

@@ -1,5 +1,7 @@
 /// Tests (blood-web v4 TestApp harness). Slice 1 = Projects, slice 2 = Rules.
-/// boot() replies to the two mount fetches (/projects list, /state snapshot).
+/// boot() replies to the mount fetch (/projects list); when the list is
+/// non-empty the island auto-selects the first project and boot() answers the
+/// resulting GET /projects/{id}/state with the empty snapshot.
 namespace starter
 
 priv const EMPTY_STATE: str = "{\"facts\":[],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
@@ -16,7 +18,13 @@ priv fn boot(mut t: web.TestApp<State, Msg>, projects_json: str) {
         let (id, req) = fetches[i]
         if req.url == "/projects" {
             t.reply_text(id, 200u16, projects_json)
-        } else if req.url == "/state" {
+        }
+    }
+    // Auto-selection (non-empty list) fires GET /projects/{first}/state.
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url != "/projects" {
             t.reply_text(id, 200u16, EMPTY_STATE)
         }
     }
@@ -31,15 +39,20 @@ priv fn find_req(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> 
     .None
 }
 
-test "mount fires the projects and state fetches" {
+test "mount fires the projects fetch and auto-selects the first project" {
     let t = web.TestApp.new(app(), ())?
-    assert t.fetches().len() == 2u64
-    let (_id0, req0) = t.fetches()[0u64]
-    let (_id1, req1) = t.fetches()[1u64]
+    assert t.fetches().len() == 1u64
+    let (list_id, req0) = t.fetches()[0u64]
     assert req0.url == "/projects"
     assert req0.method == .Get
-    assert req1.url == "/state"
+    t.reply_text(list_id, 200u16, ONE_PROJECT)
+    let pending = t.pending_fetches()
+    assert pending.len() == 1u64
+    let (_sid, req1) = pending[0u64]
+    assert req1.url == "/projects/1/state"
     assert req1.method == .Get
+    assert t.state().active_project_id == 1u64
+    assert t.state().state_status == "loading"
 }
 
 test "projects render after the server reply" {
@@ -253,12 +266,12 @@ test "sandbox runs additively over real facts" {
     assert html.contains("umbrellas")
 }
 
-test "ruleset mutations persist to /state" {
+test "ruleset mutations persist to the active project's state endpoint" {
     let t = web.TestApp.new(app(), ())?
-    boot(mut t, "[]")
+    boot(mut t, ONE_PROJECT)
     t.send(.Go(.Rules))
     t.send(.LoadExample)
-    match find_req(t, "/state") {
+    match find_req(t, "/projects/1/state") {
         .Some(id) => {
             let pending = t.pending_fetches()
             let found = false

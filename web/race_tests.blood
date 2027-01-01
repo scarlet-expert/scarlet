@@ -1,0 +1,332 @@
+/// Regression tests for the persistence races found in review: the
+/// initial-load mutation race (a mutation before the project-state GET reply
+/// must not build a PUT from cleared state, and the GET snapshot must not
+/// overwrite newer local state) and the switch-away-and-back PUT overlap (two
+/// PUTs to one endpoint must never be in flight simultaneously, across
+/// generations). Reply order is varied: mutation-reply before the GET, GET
+/// before the mutation-reply, and a newer save reply before an older one.
+namespace starter
+
+priv const RT_PROJECTS: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null},{\"id\":2,\"name\":\"Beta\",\"status\":\"active\",\"due\":null}]"
+
+priv const RT_SNAP_A: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const RT_SNAP_B: str = "{\"facts\":[\"beta_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const RT_SNAP_FULL: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[{\"name\":\"alpha rule\",\"conditions\":[{\"atom\":\"alpha_fact\",\"negated\":false}],\"conclusion\":\"alpha_derived\"}],\"wizard_intent\":\"server intent\",\"wizard_filled_slots\":[\"slot_a\"],\"wizard_history\":[{\"question\":\"Q?\",\"answer\":\"A\",\"slot_name\":\"slot_a\"}],\"wizard_done\":false}"
+
+priv const RT_SNAP_A_GEN1: str = "{\"facts\":[\"alpha_fact\",\"gen1_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+/// Reply only the project list; state GETs stay pending (a slow load keeps
+/// the load window open).
+priv fn rt_reply_projects(mut t: web.TestApp<State, Msg>) {
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, RT_PROJECTS)
+        }
+    }
+}
+
+/// Boot with two projects and answer the auto-selected first project's load.
+priv fn rt_boot(mut t: web.TestApp<State, Msg>) {
+    rt_reply_projects(mut t)
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_A) },
+        .None => { assert false },
+    }
+}
+
+/// Find a pending GET by exact URL.
+priv fn rt_find_get(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> {
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == url && req.method == .Get { return .Some(id) }
+    }
+    .None
+}
+
+/// Count pending PUTs to url; also return the first one's id and JSON body.
+priv fn rt_puts(t: web.TestApp<State, Msg>, url: str) -> (u64, Option<web.RequestId>, str) {
+    let count = 0u64
+    let first_id: Option<web.RequestId> = .None
+    let first_body = ""
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.method == .Put && req.url == url {
+            count += 1u64
+            if first_id.is_none() {
+                first_id = .Some(id)
+                match req.body {
+                    .Json(raw) => { first_body = raw.clone() },
+                    _ => {},
+                }
+            }
+        }
+    }
+    (count, first_id, first_body)
+}
+
+test "edits during the initial project-state load are rejected and the snapshot applies intact" {
+    let t = web.TestApp.new(app(), ())?
+    rt_reply_projects(mut t)
+    assert t.state().active_project_id == 1u64
+    assert t.state().state_status == "loading"
+    // Slow load: the GET /projects/1/state reply is held back while
+    // snapshot-backed edits are attempted inside the load window.
+    t.send(.Go(.Rules))
+    t.send(.FactInput("early_fact"))
+    t.send(.AssertFact)
+    assert t.state().facts.len() == 0u64
+    assert t.state().state_dirty == false
+    assert t.render_html().contains("still loading")
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("early intent"))
+    assert t.state().wizard_intent == ""
+    t.send(.Go(.Settings))
+    t.send(.Undo)
+    // No PUT may fire while the load is pending: a save built from cleared
+    // state would omit and wipe the server's existing facts/rules/wizard.
+    let (puts, _id, _body) = rt_puts(t, "/projects/1/state")
+    assert puts == 0u64
+    assert t.render_html().contains("edits pause")
+    // The slow load finally replies with the full server snapshot.
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_FULL) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == ""
+    assert t.state().facts.len() == 1u64
+    assert t.state().rules.len() == 1u64
+    assert t.state().wizard_intent == "server intent"
+    assert t.state().wizard_filled_slots.len() == 1u64
+    assert t.state().wizard_history.len() == 1u64
+    // A mutation after the load saves the complete snapshot: no server field
+    // is omitted from the PUT body.
+    t.send(.Go(.Rules))
+    t.send(.FactInput("late_fact"))
+    t.send(.AssertFact)
+    let (puts2, id2, body2) = rt_puts(t, "/projects/1/state")
+    assert puts2 == 1u64
+    assert body2.contains("alpha_fact")
+    assert body2.contains("late_fact")
+    assert body2.contains("alpha rule")
+    assert body2.contains("server intent")
+    assert body2.contains("slot_a")
+    match id2 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+}
+
+test "a load reply never overwrites newer local state and nothing is wiped" {
+    let t = web.TestApp.new(app(), ())?
+    rt_reply_projects(mut t)
+    assert t.state().state_status == "loading"
+    let gen = t.state().project_gen
+    // A wizard turn reply lands inside the load window (defense-in-depth:
+    // its issuer is guarded in real use). It applies locally and marks the
+    // state dirty, but the load gate defers the PUT.
+    let turn = "{\"question\":null,\"progress\":{\"current\":1,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[\"wizard_fact\"],\"filled_slots\":[\"w\"],\"history\":[{\"question\":\"Q?\",\"answer\":\"A\",\"slot_name\":\"w\"}],\"error\":null}"
+    let resp = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(turn) }
+    t.send(.WizardLoaded(gen, .Ok(move resp)))
+    assert t.state().facts.len() == 1u64
+    assert t.state().state_dirty == true
+    let (puts1, _id1, _b1) = rt_puts(t, "/projects/1/state")
+    assert puts1 == 0u64
+    // The older GET snapshot arrives: reconciliation keeps the newer local
+    // state, drops the snapshot visibly, and persists nothing.
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_FULL) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == "conflict"
+    assert t.state().facts.len() == 1u64
+    assert t.state().rules.len() == 0u64
+    assert t.state().state_dirty == true
+    let (puts2, _id2, _b2) = rt_puts(t, "/projects/1/state")
+    assert puts2 == 0u64
+    assert t.render_html().contains("switch away and back")
+    // Further edits are rejected while the conflict stands.
+    t.send(.Go(.Rules))
+    t.send(.FactInput("another"))
+    t.send(.AssertFact)
+    assert t.state().facts.len() == 1u64
+    // Switching asks first (dirty); a confirmed round-trip reloads the full
+    // server snapshot intact — the server data was never wiped.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    match rt_find_get(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 0u64
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_FULL) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == ""
+    assert t.state().facts.len() == 1u64
+    assert t.state().rules.len() == 1u64
+    assert t.state().wizard_intent == "server intent"
+}
+
+test "a turn reply after the load saves the complete merged snapshot" {
+    let t = web.TestApp.new(app(), ())?
+    rt_reply_projects(mut t)
+    let gen = t.state().project_gen
+    // Opposite reply order from the conflict test: the GET replies first and
+    // applies the full server snapshot.
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_FULL) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == ""
+    // The turn reply arrives after the load: it applies on top of the loaded
+    // snapshot and the save carries both server and new data.
+    let turn = "{\"question\":null,\"progress\":{\"current\":2,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[\"alpha_fact\",\"wizard_fact\"],\"filled_slots\":[\"slot_a\",\"w\"],\"history\":[{\"question\":\"Q?\",\"answer\":\"A\",\"slot_name\":\"slot_a\"},{\"question\":\"Q2?\",\"answer\":\"A2\",\"slot_name\":\"w\"}],\"error\":null}"
+    let resp = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(turn) }
+    t.send(.WizardLoaded(gen, .Ok(move resp)))
+    let (puts, id, body) = rt_puts(t, "/projects/1/state")
+    assert puts == 1u64
+    assert body.contains("alpha_fact")
+    assert body.contains("wizard_fact")
+    assert body.contains("alpha rule")
+    assert body.contains("server intent")
+    assert body.contains("slot_a")
+    match id {
+        .Some(rid) => { t.reply_text(rid, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().state_dirty == false
+    assert t.state().save_flights.len() == 0u64
+}
+
+test "switch away and back during a save never overlaps PUTs on one endpoint" {
+    let t = web.TestApp.new(app(), ())?
+    rt_boot(mut t)
+    t.send(.Go(.Rules))
+    // Generation-1 mutation: PUT(A) in flight.
+    t.send(.FactInput("gen1_fact"))
+    t.send(.AssertFact)
+    let (puts1, id1, body1) = rt_puts(t, "/projects/1/state")
+    assert puts1 == 1u64
+    assert body1.contains("gen1_fact")
+    // Switch to B (confirmed: a save is in flight), load B, mutate B.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    match rt_find_get(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.FactInput("gen2_fact"))
+    t.send(.AssertFact)
+    let (puts2, id2, _b2) = rt_puts(t, "/projects/2/state")
+    assert puts2 == 1u64
+    // Switch back to A before either reply: the GET(A) must defer behind the
+    // in-flight generation-1 PUT(A) instead of racing it.
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 1u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 1u64
+    assert t.state().state_status == "loading"
+    assert rt_find_get(t, "/projects/1/state") is .None
+    // Edits during the deferred load are rejected: no generation-3 PUT(A) can
+    // overlap the generation-1 PUT(A).
+    t.send(.FactInput("gen3_fact"))
+    t.send(.AssertFact)
+    assert t.state().facts.len() == 0u64
+    let (puts3, _id3, _b3) = rt_puts(t, "/projects/1/state")
+    assert puts3 == 1u64
+    // The newer reply (PUT(B), generation 2) arrives first: the GET(A) stays
+    // deferred behind the still-in-flight generation-1 PUT(A).
+    match id2 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    assert rt_find_get(t, "/projects/1/state") is .None
+    let (puts4, _id4, _b4) = rt_puts(t, "/projects/1/state")
+    assert puts4 == 1u64
+    // The older reply (PUT(A), generation 1) arrives last: only now is the
+    // deferred GET(A) issued, after the older save settled on the endpoint.
+    match id1 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    let get_a = rt_find_get(t, "/projects/1/state")
+    assert get_a is .Some
+    let (puts5, _id5, _b5) = rt_puts(t, "/projects/1/state")
+    assert puts5 == 0u64
+    // The load reads post-save server state and applies cleanly.
+    match get_a {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_A_GEN1) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == ""
+    assert t.state().facts.len() == 2u64
+    // A new mutation now issues the only PUT(A): the older save already
+    // settled, so an older snapshot cannot land after a newer one.
+    t.send(.FactInput("gen3_fact"))
+    t.send(.AssertFact)
+    let (puts6, id6, body6) = rt_puts(t, "/projects/1/state")
+    assert puts6 == 1u64
+    assert body6.contains("gen1_fact")
+    assert body6.contains("gen3_fact")
+    match id6 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().state_dirty == false
+}
+
+test "an old save reply on an inactive project settles without touching the active one" {
+    let t = web.TestApp.new(app(), ())?
+    rt_boot(mut t)
+    t.send(.Go(.Rules))
+    t.send(.FactInput("gen1_fact"))
+    t.send(.AssertFact)
+    let (puts1, id1, _b1) = rt_puts(t, "/projects/1/state")
+    assert puts1 == 1u64
+    // Switch to B while PUT(A) is in flight; the GET(B) is in flight too.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    // The old PUT(A) reply arrives while B is active: it only clears its
+    // registry entry — no follow-up PUT, no state change on B.
+    match id1 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().active_project_id == 2u64
+    assert t.state().save_failed == false
+    let (puts2, _id2, _b2) = rt_puts(t, "/projects/2/state")
+    assert puts2 == 0u64
+    let (puts3, _id3, _b3) = rt_puts(t, "/projects/1/state")
+    assert puts3 == 0u64
+    assert t.state().save_flights.len() == 0u64
+    // B's load applies, and switching back to A issues its GET immediately
+    // (no flight blocks it) with no PUT overlap.
+    match rt_find_get(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 1u64
+    assert rt_find_get(t, "/projects/1/state") is .Some
+    match rt_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, RT_SNAP_A_GEN1) },
+        .None => { assert false },
+    }
+    assert t.state().facts.len() == 2u64
+}

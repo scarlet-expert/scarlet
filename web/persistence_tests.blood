@@ -1,0 +1,363 @@
+/// Regression tests for the scoped save model (review follow-up): snapshot-
+/// backed wizard mutations persist or stay dirty-tracked, saves are serialized
+/// so the newest snapshot lands last, mutations with no active project are
+/// tracked instead of silently lost, and save failure stays visible.
+namespace starter
+
+priv const PT_PROJECTS: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null},{\"id\":2,\"name\":\"Beta\",\"status\":\"active\",\"due\":null}]"
+
+priv const PT_SNAP_A: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const PT_SNAP_B: str = "{\"facts\":[\"beta_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+/// Boot with two projects; answer the auto-selected first project's state
+/// load with snap_a.
+priv fn pt_boot(mut t: web.TestApp<State, Msg>, snap_a: str) {
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, PT_PROJECTS)
+        }
+    }
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == "/projects/1/state" {
+            t.reply_text(id, 200u16, snap_a)
+        }
+    }
+}
+
+/// Find a pending fetch by exact URL.
+priv fn pt_find(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> {
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == url { return .Some(id) }
+    }
+    .None
+}
+
+/// Count pending PUTs to url; also return the first one's id and JSON body.
+priv fn pt_pending_puts(t: web.TestApp<State, Msg>, url: str) -> (u64, Option<web.RequestId>, str) {
+    let count = 0u64
+    let first_id: Option<web.RequestId> = .None
+    let first_body = ""
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.method == .Put && req.url == url {
+            count += 1u64
+            if first_id.is_none() {
+                first_id = .Some(id)
+                match req.body {
+                    .Json(raw) => { first_body = raw.clone() },
+                    _ => {},
+                }
+            }
+        }
+    }
+    (count, first_id, first_body)
+}
+
+test "wizard intent edits queue a save and switching asks while unsaved" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("picnic advice"))
+    // wizard_intent is snapshot-backed: a PUT fires carrying the new intent.
+    let (puts, put_id, body) = pt_pending_puts(t, "/projects/1/state")
+    assert puts == 1u64
+    assert body.contains("picnic advice")
+    // Switching while the save is in flight asks first.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    assert t.state().active_project_id == 1u64
+    t.send(.CancelSwitch)
+    // Once the save confirms, the switch is clean and direct.
+    match put_id {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 2u64
+    match pt_find(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.Go(.Rules))
+    let html = t.render_html()
+    assert html.contains("beta_fact")
+    // The intent did not leak into project 2's wizard either.
+    t.send(.Go(.Wizard))
+    assert t.render_html().contains("picnic advice") == false
+}
+
+test "wizard start persists its reset and a failed start save still blocks switches" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("picnic advice"))
+    let (_c1, intent_id, _b1) = pt_pending_puts(t, "/projects/1/state")
+    match intent_id {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    t.send(.WizardStart)
+    // The start reset touches snapshot-backed fields: its own PUT fires.
+    let (puts, start_id, body) = pt_pending_puts(t, "/projects/1/state")
+    assert puts == 1u64
+    assert body.contains("\"wizard_intent\":\"picnic advice\"")
+    assert body.contains("\"wizard_history\":[]")
+    assert body.contains("\"wizard_done\":false")
+    // The wizard request itself fails: the error surfaces.
+    match pt_find(t, "/wizard") {
+        .Some(id) => { t.reply_error(id, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().wizard_error != ""
+    // The start save is still in flight: switching asks.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.CancelSwitch)
+    // The start save fails too: the project stays dirty, switching still asks.
+    match start_id {
+        .Some(id) => { t.reply_error(id, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().save_failed == true
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    assert t.state().active_project_id == 1u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    assert t.state().save_failed == false
+    match pt_find(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("beta_fact")
+}
+
+test "wizard Back navigation persists the rewritten history" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Wizard))
+    t.send(.WizardStart)
+    let (_c1, start_id, _b1) = pt_pending_puts(t, "/projects/1/state")
+    match start_id {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    let turn = "{\"question\":{\"text\":\"Q2?\",\"slot_name\":\"b\",\"question_type\":\"text\",\"options\":[]},\"progress\":{\"current\":2,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[],\"filled_slots\":[\"a\",\"b\"],\"history\":[{\"question\":\"Q1?\",\"answer\":\"A1\",\"slot_name\":\"a\"},{\"question\":\"Q2?\",\"answer\":\"A2\",\"slot_name\":\"b\"}],\"error\":null}"
+    match pt_find(t, "/wizard") {
+        .Some(id) => { t.reply_text(id, 200u16, turn) },
+        .None => { assert false },
+    }
+    // The successful turn saved; settle it before navigating back.
+    let (_c2, turn_id, _b2) = pt_pending_puts(t, "/projects/1/state")
+    match turn_id {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    t.send(.WizardBack)
+    // Back rewrote history/filled_slots/done: a PUT fires with the new shape.
+    let (puts, back_id, body) = pt_pending_puts(t, "/projects/1/state")
+    assert puts == 1u64
+    assert body.contains("\"wizard_history\":[]")
+    assert body.contains("\"wizard_filled_slots\":[\"b\"]")
+    assert body.contains("\"wizard_done\":false")
+    // Switching while that save is in flight asks first.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.CancelSwitch)
+    match back_id {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 2u64
+}
+
+test "rapid mutations serialize saves and the newest snapshot lands last" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Rules))
+    t.send(.FactInput("quokka1"))
+    t.send(.AssertFact)
+    // First mutation: exactly one PUT in flight, carrying the new fact.
+    let (puts1, id1, body1) = pt_pending_puts(t, "/projects/1/state")
+    assert puts1 == 1u64
+    assert body1.contains("quokka1")
+    // Second mutation while the first save is in flight: no second PUT
+    // fires; the mutation is tracked dirty for the follow-up save.
+    t.send(.FactInput("quokka2"))
+    t.send(.AssertFact)
+    let (puts2, _id2, _body2) = pt_pending_puts(t, "/projects/1/state")
+    assert puts2 == 1u64
+    assert t.state().state_dirty == true
+    // The first save confirms: exactly one follow-up PUT fires, carrying the
+    // newest snapshot. Saves to one endpoint never overlap, so the server sees
+    // them in issue order and the newest snapshot lands last.
+    match id1 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    let (puts3, id3, body3) = pt_pending_puts(t, "/projects/1/state")
+    assert puts3 == 1u64
+    assert body3.contains("quokka1")
+    assert body3.contains("quokka2")
+    // The follow-up confirms: no more saves and nothing left unsaved.
+    match id3 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    let (puts4, _id4, _body4) = pt_pending_puts(t, "/projects/1/state")
+    assert puts4 == 0u64
+    assert t.state().state_dirty == false
+    assert t.state().save_failed == false
+    assert t.state().save_flights.len() == 0u64
+    // A later mutation after everything settled saves immediately again.
+    t.send(.FactInput("quokka3"))
+    t.send(.AssertFact)
+    let (puts5, _id5, body5) = pt_pending_puts(t, "/projects/1/state")
+    assert puts5 == 1u64
+    assert body5.contains("quokka3")
+}
+
+test "save failure and a project switch during flight keep ordering and isolation" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Rules))
+    t.send(.FactInput("quokka1"))
+    t.send(.AssertFact)
+    let (_p1, id1, _b1) = pt_pending_puts(t, "/projects/1/state")
+    // A second mutation coalesces behind the in-flight save.
+    t.send(.FactInput("quokka2"))
+    t.send(.AssertFact)
+    assert t.state().state_dirty == true
+    // Switch (confirmed) while the save is in flight and dirty.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    // The old save's reply arrives after the switch: routed through the
+    // flight registry, rejected as stale (its entry is cleared), and no
+    // follow-up PUT fires into project 2.
+    match id1 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    let (puts2, _id2, _b2) = pt_pending_puts(t, "/projects/2/state")
+    assert puts2 == 0u64
+    assert t.state().save_failed == false
+    // Project 2's own load applies only its snapshot.
+    match pt_find(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_SNAP_B) },
+        .None => { assert false },
+    }
+    let html = t.render_html()
+    assert html.contains("beta_fact")
+    assert html.contains("quokka1") == false
+    assert html.contains("quokka2") == false
+    // A failed save on project 2 marks it dirty and renders a persistent
+    // notice beyond the transient toast.
+    t.send(.FactInput("beta_new"))
+    t.send(.AssertFact)
+    let (_p3, id3, _b3) = pt_pending_puts(t, "/projects/2/state")
+    match id3 {
+        .Some(id) => { t.reply_error(id, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().save_failed == true
+    assert t.render_html().contains("Save failed")
+    // Switching away asks first; confirming clears the failure state.
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 1u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 1u64
+    assert t.state().save_failed == false
+    assert t.render_html().contains("Save failed") == false
+}
+
+test "mutations with no active project are tracked, not silently lost" {
+    let t = web.TestApp.new(app(), ())?
+    // Boot with an empty project list: no auto-selection, no active project.
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, "[]")
+        }
+    }
+    assert t.state().active_project_id == 0u64
+    t.send(.Go(.Rules))
+    t.send(.FactInput("orphan_fact"))
+    t.send(.AssertFact)
+    // No endpoint exists: no PUT fires, but the mutation is tracked dirty and
+    // the UI states it is not saved.
+    let all = t.fetches().to_vec()
+    let puts = 0u64
+    for i in 0..all.len() {
+        let (_id, req) = all[i]
+        if req.method == .Put { puts += 1u64 }
+    }
+    assert puts == 0u64
+    assert t.state().state_dirty == true
+    let html = t.render_html()
+    assert html.contains("orphan_fact")
+    assert html.contains("No project selected")
+    // A later projects reply must not silently clear the local mutation: the
+    // auto-selection asks first.
+    t.send(.RetryProjects)
+    match pt_find(t, "/projects") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_PROJECTS) },
+        .None => { assert false },
+    }
+    assert t.state().active_project_id == 0u64
+    assert t.state().pending_switch == 1u64
+    assert t.render_html().contains("Unsaved changes (no project selected)")
+    // Cancelling keeps the local mutation visible.
+    t.send(.CancelSwitch)
+    assert t.render_html().contains("orphan_fact")
+    // Confirming the switch discards it explicitly, then loads project 1.
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 1u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 1u64
+    assert t.state().state_dirty == false
+    match pt_find(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_SNAP_A) },
+        .None => { assert false },
+    }
+    let after = t.render_html()
+    assert after.contains("alpha_fact")
+    assert after.contains("orphan_fact") == false
+}
+
+test "switching keeps the session-wide wizard slot preference" {
+    let t = web.TestApp.new(app(), ())?
+    pt_boot(mut t, PT_SNAP_A)
+    t.send(.Go(.Wizard))
+    t.send(.WizardTotalSlots("5"))
+    assert t.state().wizard_total_slots == 5u64
+    // wizard_total_slots is not snapshot-backed: no save fires for it.
+    let (puts, _id, _b) = pt_pending_puts(t, "/projects/1/state")
+    assert puts == 0u64
+    // A clean switch keeps the session-wide preference while project content
+    // still swaps.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 2u64
+    assert t.state().wizard_total_slots == 5u64
+    match pt_find(t, "/projects/2/state") {
+        .Some(id) => { t.reply_text(id, 200u16, PT_SNAP_B) },
+        .None => { assert false },
+    }
+    t.send(.Go(.Rules))
+    assert t.render_html().contains("beta_fact")
+}

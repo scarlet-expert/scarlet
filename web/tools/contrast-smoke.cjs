@@ -5,6 +5,12 @@
 // supplied externally through NODE_PATH. Demo load may save the golden snapshot
 // once; one run-phase save of that snapshot is also permitted, although the
 // current RunForward action is local and normally emits no save.
+//
+// Fixtures follow the frozen scoped contract: one project ("Default Project",
+// id 1) that the island auto-selects on mount (GET /projects/1/state), and
+// saves are expected as PUT /projects/1/state carrying the golden snapshot.
+// The legacy /state endpoint is deliberately NOT served: any request to it is
+// recorded as an unexpected mutation and fails the run.
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -12,6 +18,10 @@ const { chromium } = require("playwright");
 
 const distDir = path.resolve(__dirname, "../dist");
 const webRoot = path.resolve(__dirname, "..");
+const projects = JSON.stringify([
+  { id: 1, name: "Default Project", status: "active", due: null },
+]);
+const scopedStatePath = "/projects/1/state";
 const categories = ["fact", "derived", "derivable", "unknown"];
 const emptyState = {
   facts: [],
@@ -209,7 +219,15 @@ async function handleRequest(req, res, report) {
     return;
   }
 
-  if (method === "PUT" && url.pathname === "/state") {
+  if (url.pathname === "/state") {
+    // Legacy endpoint: the island must never request it under the scoped
+    // contract. Record and fail the run via the unexpected-mutation assert.
+    recordMutation(report, req, url.pathname, null, "legacy /state endpoint requested");
+    send(res, 404, "legacy /state is not served\n", "text/plain; charset=utf-8", head);
+    return;
+  }
+
+  if (method === "PUT" && url.pathname === scopedStatePath) {
     const body = await requestBody(req);
     let parsed;
     try {
@@ -231,16 +249,16 @@ async function handleRequest(req, res, report) {
   }
 
   if (method !== "GET" && !head) {
-    recordMutation(report, req, url.pathname, null, "only documented demo/run state saves are permitted");
+    recordMutation(report, req, url.pathname, null, "only documented demo/run scoped state saves are permitted");
     send(res, 405, "mutation rejected\n", "text/plain; charset=utf-8", head);
     return;
   }
 
   if (url.pathname === "/projects") {
-    send(res, 200, "[]", "application/json; charset=utf-8", head);
+    send(res, 200, projects, "application/json; charset=utf-8", head);
     return;
   }
-  if (url.pathname === "/state") {
+  if (url.pathname === scopedStatePath) {
     send(res, 200, JSON.stringify(emptyState), "application/json; charset=utf-8", head);
     return;
   }
@@ -484,7 +502,7 @@ async function main() {
     });
     page.on("response", response => {
       const pathname = new URL(response.url()).pathname;
-      if (["/projects", "/state", "/fixture/golden"].includes(pathname)) {
+      if (["/projects", scopedStatePath, "/fixture/golden", "/state"].includes(pathname)) {
         report.apiResponses.push({
           method: response.request().method(),
           path: pathname,
@@ -493,15 +511,21 @@ async function main() {
       }
     });
 
+    // Mount auto-selects the first project: its scoped state load must
+    // succeed before the demo load, otherwise the empty snapshot could
+    // arrive after the demo and wipe it.
+    const initialStateGet = page.waitForResponse(response =>
+      response.request().method() === "GET" && new URL(response.url()).pathname === scopedStatePath);
     await page.goto(report.baseURL, { waitUntil: "load" });
     await page.waitForSelector(".shell", { timeout: 20000 });
     await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Projects");
+    assert((await initialStateGet).status() === 200, "active project state load failed");
     await page.getByRole("button", { name: "Rules", exact: true }).click();
     await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Rules — Admin Console");
 
     report.phase = "demo";
     const demoPut = page.waitForResponse(response =>
-      response.request().method() === "PUT" && new URL(response.url()).pathname === "/state");
+      response.request().method() === "PUT" && new URL(response.url()).pathname === scopedStatePath);
     await page.getByRole("button", { name: "Load demo", exact: true }).click();
     await page.waitForFunction(() => document.body.innerText.includes("Demo loaded: 3 rules, 2 facts"));
     assert((await demoPut).status() === 200, "demo state save was rejected");
@@ -542,6 +566,8 @@ async function main() {
     assert(report.consoleErrors.length === 0, "browser console errors were reported");
     assert(report.pageErrors.length === 0, "browser page errors were reported");
     assert(report.requestFailures.length === 0, "browser request failures were reported");
+    assert(report.apiResponses.some(entry => entry.method === "GET" &&
+      entry.path === scopedStatePath && entry.status === 200), "scoped project state GET did not succeed");
     assert(report.apiResponses.some(entry => entry.method === "GET" &&
       entry.path === "/fixture/golden" && entry.status === 200), "golden fixture GET did not succeed");
     report.phase = "done";

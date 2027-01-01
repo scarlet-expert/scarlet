@@ -3,7 +3,8 @@
 /// in a .field row with a visible .field-label span — reusing the v1 CSS.
 /// Static classes use named args; dynamic classes use body-style v.class(...).
 /// Interpolated strings are hoisted into locals before `view str` attr fields.
-/// Migration slices: 1 = shell + Projects, 2 = Rules (incl. graph via v.html).
+/// Migration slices: 1 = shell + Projects, 2 = Rules (incl. graph via v.html),
+/// 4 = active-project selector in the sidebar (existing CSS classes only).
 namespace starter
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
@@ -58,11 +59,94 @@ priv fn draw_header(mut v: web.View<Msg>) {
 
 priv fn draw_sidebar(s: State, mut v: web.View<Msg>) {
     v.nav(class: "sidebar") { v =>
+        draw_project_selector(s, mut v)
         nav_item(s, mut v, .Projects, "Projects")
         nav_item(s, mut v, .Rules, "Rules")
         nav_item(s, mut v, .Wizard, "Wizard")
         nav_item(s, mut v, .Assistant, "Assistant")
         nav_item(s, mut v, .Settings, "Settings")
+    }
+}
+
+/// Active-project selector (slice 4): one button per project (primary class
+/// marks the active one) plus loading, empty, offline, and error states, and
+/// the unsaved-changes switch confirmation. Reuses existing CSS classes only.
+priv fn draw_project_selector(s: State, mut v: web.View<Msg>) {
+    v.span(class: "field-label") { v => v.text("Active project") }
+    if s.projects_status == "loading" {
+        v.p(class: "muted") { v => v.text("Loading projects...") }
+    } else if s.projects_status == "offline" {
+        v.p(class: "muted") { v => v.text("Offline — server unreachable") }
+        v.div(class: "actions") { v =>
+            v.button("retry-projects", "Retry", .RetryProjects, class: "btn secondary small")
+        }
+    } else if s.projects_status == "saving" || s.projects_status == "deleting" {
+        let status_text = s.projects_status.clone()
+        v.p(class: "muted") { v => v.text(status_text.clone()) }
+    } else if s.projects_status != "" {
+        let status_text = "Projects error: ${s.projects_status}"
+        v.p(class: "muted") { v => v.text(status_text.clone()) }
+        v.div(class: "actions") { v =>
+            v.button("retry-projects", "Retry", .RetryProjects, class: "btn secondary small")
+        }
+    } else if s.projects.len() == 0u64 {
+        v.p(class: "muted") { v => v.text("No projects yet — add one on the Projects screen") }
+    } else {
+        v.ul(class: "rows") { v =>
+            for i in 0..s.projects.len() {
+                let p = s.projects[i]
+                let id = p.id
+                let name = p.name.clone()
+                let cls = if id == s.active_project_id { "btn primary small" } else { "btn secondary small" }
+                let row_key = "sel-row-${id}"
+                let btn_key = "select-project-${id}"
+                v.li(key: row_key) { v =>
+                    v.button(btn_key, name.clone(), .SelectProject(id), class: cls)
+                }
+            }
+        }
+        if s.state_status == "loading" {
+            v.p(class: "muted") { v => v.text("Loading project state — edits pause until it loads") }
+        } else if s.state_status == "conflict" {
+            v.p(class: "muted") { v => v.text("Project state changed locally while loading — switch away and back to reload") }
+        } else if s.state_status == "offline" {
+            v.p(class: "muted") { v => v.text("Project state offline — changes may not save") }
+            v.div(class: "actions") { v =>
+                v.button("retry-state", "Retry load", .RetryStateLoad, class: "btn secondary small")
+            }
+        } else if s.state_status != "" {
+            let state_text = "Project state error: ${s.state_status}"
+            v.p(class: "muted") { v => v.text(state_text.clone()) }
+            // Failed loads (HTTP error, parse/decode error, timeout) block
+            // edits until a successful reload: offer the explicit retry.
+            v.div(class: "actions") { v =>
+                v.button("retry-state", "Retry load", .RetryStateLoad, class: "btn secondary small")
+            }
+        }
+    }
+    // Save failure stays visible beyond the transient toast; mutations made
+    // with no active project are labeled as not saved. Function-level so they
+    // render even when the project list is empty.
+    if s.save_failed {
+        v.p(class: "muted") { v => v.text("Save failed — changes not persisted") }
+    } else if s.active_project_id == 0u64 && s.state_dirty {
+        v.p(class: "muted") { v => v.text("No project selected — changes kept locally, not saved") }
+    }
+    if s.pending_switch != 0u64 {
+        let target = project_name(s, s.pending_switch)
+        let current = active_project_name(s)
+        let warn = if current.is_empty() {
+            "Unsaved changes (no project selected). Switch to ${target}?"
+        } else {
+            "Unsaved changes in ${current}. Switch to ${target}?"
+        }
+        v.div(class: "card") { v =>
+            v.p(class: "muted") { v => v.text(warn.clone()) }
+            v.div(class: "actions") { v =>
+                v.button("confirm-switch", "Switch anyway", .ConfirmSwitch, class: "btn primary small")
+                v.button("cancel-switch", "Cancel", .CancelSwitch, class: "btn secondary small")
+            }
+        }
     }
 }
 

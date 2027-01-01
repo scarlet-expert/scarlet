@@ -1,0 +1,338 @@
+/// Active-project selection and project-scoped persistence (slice 4).
+/// Consumes the frozen 1A contract: GET/PUT /projects/{id}/state carry the
+/// existing StateSnapshot shape, isolated per project. Selection is
+/// session-local (State only); the legacy /state alias is not used here.
+///
+/// Stale-reply protection uses request identity: project_gen increments on
+/// every switch, each project-scoped request stores the generation it was
+/// issued under, and reply messages carry that generation (captured in
+/// listen) so handlers reject replies that belong to a previously selected
+/// project.
+///
+/// Two race guards layer on top of generation identity:
+///
+/// 1. Load gate. While the active project's state load is unresolved,
+///    snapshot-backed mutations are rejected with feedback
+///    (reject_while_loading) and queue_state_save defers the PUT. Unresolved
+///    covers more than an in-flight load: "loading", a dropped snapshot
+///    ("conflict"), AND failed loads ("offline", "HTTP <code>", "error" —
+///    offline, HTTP error, parse/decode error, timeout, or any other
+///    failure). After a failed load the client holds cleared, unloaded
+///    state, so mutations and PUTs stay blocked until a successful reload
+///    (the sidebar Retry action or switching away and back); otherwise a
+///    PUT built from unloaded state could wipe the project's server
+///    snapshot. Reply-driven mutations (fixture, wizard, chat, batch
+///    replies) are guarded the same way (reject_reply_after_failed_load).
+///    handle_state_loaded never applies a snapshot over dirty or in-flight
+///    newer local state: it drops the snapshot visibly ("conflict")
+///    instead, keeping local edits and server data intact.
+///
+/// 2. Save registry. save_flights tracks in-flight PUTs per project across
+///    generations, so two PUTs to the same endpoint never overlap, and a
+///    switch-back GET defers behind an older in-flight PUT to the same
+///    project (issued by maybe_issue_deferred_load when that PUT settles).
+///    Per endpoint, PUTs reach the server strictly one at a time in issue
+///    order; no ordering is claimed across different endpoints.
+///    Residual limitation (documented, not solved): a request whose reply
+///    never arrives keeps its save_flights entry — there is no timeout or
+///    abort cleanup — so later saves and switch-back loads to that endpoint
+///    stay deferred until a reply arrives.
+///
+/// state_dirty also tracks mutations made with no active project (no
+/// endpoint exists), so switching or auto-selection asks before discarding
+/// them instead of losing them silently.
+namespace starter
+
+/// URL of a project's state endpoint (frozen 1A contract shape).
+pub fn project_state_url(id: u64) -> str {
+    "/projects/${id}/state"
+}
+
+/// Display name of a project, "" when the id is not in the list.
+pub fn project_name(s: State, id: u64) -> str {
+    for i in 0..s.projects.len() {
+        if s.projects[i].id == id { return s.projects[i].name.clone() }
+    }
+    ""
+}
+
+/// Display name of the active project ("" when none is selected).
+pub fn active_project_name(s: State) -> str {
+    project_name(s, s.active_project_id)
+}
+
+/// True when a reply message carries a generation older than the current
+/// project — the reply belongs to a previously selected project.
+pub fn stale_reply(s: State, gen: u64) -> bool {
+    gen != s.project_gen
+}
+
+/// True when a PUT to this project's state endpoint is in flight under any
+/// generation. The registry survives switches, so saves to one endpoint stay
+/// serialized across generations.
+pub fn save_in_flight(s: State, project_id: u64) -> bool {
+    for i in 0..s.save_flights.len() {
+        if s.save_flights[i].project_id == project_id { return true }
+    }
+    false
+}
+
+/// True when the active project's state load failed: state_status holds a
+/// failure marker ("offline", "HTTP <code>", "error" — offline, HTTP error,
+/// parse/decode error, timeout, or any other failure) instead of "",
+/// "loading", or "conflict". Fail-closed: any unrecognized non-empty status
+/// counts as failed, so mutations stay blocked until a successful reload.
+pub fn load_failed(s: State) -> bool {
+    s.state_status != "" && s.state_status != "loading" && s.state_status != "conflict"
+}
+
+/// True while the active project's state load is unresolved: a load is owed
+/// or in flight ("loading"), a load reply was dropped because newer local
+/// state existed ("conflict"), or the load failed (load_failed). After a
+/// failed load the client holds cleared, unloaded state, so snapshot-backed
+/// edits are rejected and saves deferred until a successful reload — a PUT
+/// built from unloaded state could otherwise wipe the server snapshot.
+pub fn load_unresolved(s: State) -> bool {
+    s.state_status == "loading" || s.state_status == "conflict" || load_failed(s)
+}
+
+/// Handler-level guard for snapshot-backed mutations and their request
+/// issuers: while the active project's load is unresolved, reject the message
+/// with clear feedback instead of applying it to partially loaded or unloaded
+/// state. Returns true when the message was rejected.
+pub fn reject_while_loading(mut s: State) -> bool {
+    if s.state_status == "loading" {
+        show_toast(mut s, "Project state is still loading — try again in a moment", "info")
+        return true
+    }
+    if s.state_status == "conflict" {
+        show_toast(mut s, "Project state needs a reload — switch away and back first", "info")
+        return true
+    }
+    if load_failed(s) {
+        show_toast(mut s, "Project state failed to load — press Retry in the sidebar (or switch away and back) before editing", "error")
+        return true
+    }
+    false
+}
+
+/// Guard for reply-driven mutations (fixture, wizard, chat, and batch
+/// replies): after a failed load the reply's snapshot-backed mutations are
+/// skipped with reload feedback, so a reply can never mutate cleared,
+/// unloaded state or mark it dirty — dirty state would survive a reload as a
+/// "conflict" and let a later PUT wipe the server snapshot. Replies arriving
+/// while a load is merely in flight keep the existing reconciliation
+/// behavior. Returns true when the reply was rejected.
+pub fn reject_reply_after_failed_load(mut s: State) -> bool {
+    if !load_failed(s) { return false }
+    show_toast(mut s, "Project state failed to load — reload it (Retry in the sidebar) before applying changes", "error")
+    true
+}
+
+/// Re-issue the active project's state load after a failed load: the status
+/// returns to "loading" and the GET fires (deferred behind any in-flight PUT
+/// to the same endpoint via maybe_issue_deferred_load). Mutations and PUTs
+/// stay blocked until the reload succeeds. No-op unless a load actually
+/// failed, so it cannot disturb a healthy or in-flight load.
+pub fn retry_state_load(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.active_project_id == 0u64 { return }
+    if !load_failed(s) { return }
+    s.state_status = "loading"
+    maybe_issue_deferred_load(mut s, mut c)
+}
+
+/// True when snapshot-backed fields may not be persisted: a mutation is still
+/// dirty (unsaved, or made with no active project), a save to the active
+/// project is in flight under any generation, or the last save failed.
+/// Switching asks first so local mutations can never be silently discarded or
+/// saved into another project.
+pub fn has_unsaved_changes(s: State) -> bool {
+    if s.state_dirty { return true }
+    if s.save_failed { return true }
+    if s.active_project_id != 0u64 && save_in_flight(s, s.active_project_id) { return true }
+    false
+}
+
+/// Clear every client-only, project-scoped field so no content (facts, rules,
+/// wizard transients, assistant drafts/history, undo/redo snapshots, import
+/// buffers) can leak from one project into another. Project-list CRUD form
+/// state (draft_name, editing, ...) is intentionally kept, and so is
+/// wizard_total_slots: a session-wide UI preference that is not project
+/// content and not part of the StateSnapshot, deliberately not reset here.
+/// save_flights is deliberately NOT cleared: in-flight PUTs keep their own
+/// endpoint across switches so old and new saves never overlap.
+fn reset_project_scope(mut s: State) {
+    s.facts = []
+    s.rules = []
+    s.derived = []
+    s.rule_name = ""
+    s.conditions = [ConditionDraft { atom: "", negated: false }]
+    s.conclusion = ""
+    s.editing_rule = .None
+    s.fact_input = ""
+    s.goal = ""
+    s.proof = ""
+    s.proof_trace = []
+    s.validation_warnings = []
+    s.validation_expanded = false
+    s.rule_search = ""
+    s.sandbox_input = ""
+    s.sandbox_results = []
+    s.sandbox_expanded = false
+    s.fixture_req = .None
+    s.state_req = .None
+    s.wizard_intent = ""
+    s.wizard_question = .None
+    s.wizard_progress = WizardProgress { current: 0u64, total: 0u64 }
+    s.wizard_input = ""
+    s.wizard_pending = false
+    s.wizard_error = ""
+    s.wizard_done = false
+    s.wizard_filled_slots = []
+    s.wizard_history = []
+    s.wizard_trace = []
+    s.wizard_req = .None
+    s.chat_messages = []
+    s.chat_input = ""
+    s.chat_pending = false
+    s.chat_req = .None
+    s.undo_stack = []
+    s.redo_stack = []
+    s.import_text = ""
+    s.batch_import_text = ""
+    s.batch_pending = false
+    s.batch_req = .None
+    s.save_failed = false
+    s.state_dirty = false
+    // Toasts can quote project content ("Fact asserted: x", chat results);
+    // clear so nothing from the previous project stays visible.
+    s.toast = ""
+}
+
+/// Issue the GET for the active project's state snapshot.
+fn issue_state_load(mut s: State, mut c: web.Cmds<Msg>) {
+    let url = project_state_url(s.active_project_id)
+    s.state_req = .Some(c.fetch(web.Request.get(url)))
+    s.state_req_gen = s.project_gen
+}
+
+/// Issue a deferred load once the endpoint is free: the active project owes a
+/// load ("loading"), no GET is in flight, and no PUT to it is in flight.
+fn maybe_issue_deferred_load(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.active_project_id == 0u64 { return }
+    if s.state_status != "loading" { return }
+    if s.state_req.is_some() { return }
+    if save_in_flight(s, s.active_project_id) { return }
+    issue_state_load(mut s, mut c)
+}
+
+/// Switch the active project: bump the generation, clear all project-scoped
+/// state, and load the new project's snapshot. Never saves across projects —
+/// the previous project's in-flight save (if any) keeps its own endpoint,
+/// tracked in save_flights, and its reply only clears that registry entry.
+/// When a PUT to the target project is still in flight from an earlier
+/// generation, the GET defers until that PUT settles (handle_state_saved
+/// issues it) so the load cannot read pre-save server state.
+pub fn switch_project(mut s: State, id: u64, mut c: web.Cmds<Msg>) {
+    s.project_gen += 1u64
+    s.active_project_id = id
+    s.pending_switch = 0u64
+    reset_project_scope(mut s)
+    s.state_status = "loading"
+    if save_in_flight(s, id) { return }
+    issue_state_load(mut s, mut c)
+}
+
+/// Apply a project-state load reply. Rejected when the generation is stale.
+/// Reconciliation: a snapshot is never applied over newer local state — when
+/// snapshot-backed fields are dirty or a save to this project is in flight,
+/// the snapshot is dropped visibly (state_status "conflict" with a persistent
+/// notice) and nothing is persisted; the local edits and the server data both
+/// survive, and switching away and back reloads from the server. A failed
+/// reply (offline, HTTP error, parse/decode error, timeout) leaves a failure
+/// marker in state_status, which load_unresolved treats as unresolved:
+/// mutations and PUTs stay blocked until retry_state_load or a switch-away-
+/// and-back reloads successfully, so no save is ever built from the cleared,
+/// unloaded state a failed load leaves behind.
+pub fn handle_state_loaded(mut s: State, gen: u64, move res: Result<web.Response, web.NetError>) {
+    if stale_reply(s, gen) { return }
+    s.state_req = .None
+    match res {
+        .Ok(reply) => {
+            match reply.json<StateSnapshot>() {
+                .Ok(snap) => {
+                    if s.state_dirty || save_in_flight(s, s.active_project_id) {
+                        s.state_status = "conflict"
+                        show_toast(mut s, "Project state changed locally while loading — switch away and back to reload", "error")
+                    } else {
+                        apply_snapshot(mut s, move snap)
+                        s.state_status = ""
+                    }
+                },
+                .Err(_) => {
+                    s.state_status = "error"
+                    show_toast(mut s, "Could not read the project state response", "error")
+                },
+            }
+        },
+        .Err(e) => {
+            match e {
+                .Offline => { s.state_status = "offline" },
+                .Status(code, _) => { s.state_status = "HTTP ${code}" },
+                _ => { s.state_status = "error" },
+            }
+            show_toast(mut s, "Could not load the project state — is the server running?", "error")
+        },
+    }
+}
+
+/// Apply a project-state save reply. The reply clears its flight in the
+/// registry (matched by project and generation); replies with no matching
+/// flight are ignored. Replies from a previous selection only update the
+/// registry — and issue the active project's deferred load when that flight
+/// was blocking it. On a current-generation success with newer mutations
+/// pending (state_dirty), the follow-up PUT is issued now unless a load is
+/// unresolved or another save to the endpoint is in flight, so PUTs to one
+/// endpoint stay serialized. A failed save marks the project dirty so the
+/// next switch asks first, and stays visible in the sidebar beyond the
+/// transient toast.
+pub fn handle_state_saved(mut s: State, gen: u64, pid: u64, move res: Result<web.Response, web.NetError>, mut c: web.Cmds<Msg>) {
+    let found = false
+    let kept: Vec<SaveFlight> = []
+    for i in 0..s.save_flights.len() {
+        let flight = s.save_flights[i]
+        if flight.project_id == pid && flight.gen == gen {
+            found = true
+        } else {
+            kept.push(flight)
+        }
+    }
+    if !found { return }
+    s.save_flights = move kept
+    if pid != s.active_project_id || gen != s.project_gen {
+        maybe_issue_deferred_load(mut s, mut c)
+        return
+    }
+    match res {
+        .Ok(reply) => {
+            let status = reply.status
+            if status >= 200u16 && status < 300u16 {
+                s.save_failed = false
+                if s.state_dirty && !load_unresolved(s) && !save_in_flight(s, s.active_project_id) {
+                    // Mutations landed while this save was in flight: persist
+                    // the newer snapshot now (still one PUT per endpoint).
+                    issue_state_save(mut s, mut c)
+                }
+            } else {
+                s.save_failed = true
+                s.state_dirty = true
+                show_toast(mut s, "Could not save state (HTTP ${status})", "error")
+            }
+        },
+        .Err(_) => {
+            s.save_failed = true
+            s.state_dirty = true
+            show_toast(mut s, "Could not save state — is the server running?", "error")
+        },
+    }
+}

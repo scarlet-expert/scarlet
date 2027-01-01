@@ -1,0 +1,374 @@
+/// Regression tests for the failed-load data-loss path (review follow-up):
+/// after a failed project-state load (offline, HTTP error, parse/decode
+/// failure, timeout) the client holds cleared, unloaded state, so
+/// snapshot-backed mutations — direct and reply-driven — must be rejected
+/// with reload feedback and no PUT may fire until a successful reload;
+/// otherwise a PUT built from unloaded state would wipe the project's
+/// server snapshot. Also covers the confirmed switch round-trip reload, a
+/// later PUT carrying complete data, and save-registry cleanup after failed
+/// and unmatched/crafted save replies across repeated switches.
+namespace starter
+
+priv const FL_PROJECTS: str = "[{\"id\":1,\"name\":\"Alpha\",\"status\":\"active\",\"due\":null},{\"id\":2,\"name\":\"Beta\",\"status\":\"active\",\"due\":null}]"
+
+priv const FL_SNAP_A: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const FL_SNAP_B: str = "{\"facts\":[\"beta_fact\"],\"rules\":[],\"wizard_intent\":\"\",\"wizard_filled_slots\":[],\"wizard_history\":[],\"wizard_done\":false}"
+
+priv const FL_SNAP_FULL: str = "{\"facts\":[\"alpha_fact\"],\"rules\":[{\"name\":\"alpha rule\",\"conditions\":[{\"atom\":\"alpha_fact\",\"negated\":false}],\"conclusion\":\"alpha_derived\"}],\"wizard_intent\":\"server intent\",\"wizard_filled_slots\":[\"slot_a\"],\"wizard_history\":[{\"question\":\"Q?\",\"answer\":\"A\",\"slot_name\":\"slot_a\"}],\"wizard_done\":true}"
+
+/// Reply only the project list; state GETs stay pending.
+priv fn fl_reply_projects(mut t: web.TestApp<State, Msg>) {
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.url == "/projects" {
+            t.reply_text(id, 200u16, FL_PROJECTS)
+        }
+    }
+}
+
+/// Find a pending GET by exact URL.
+priv fn fl_find_get(t: web.TestApp<State, Msg>, url: str) -> Option<web.RequestId> {
+    let pending = t.pending_fetches()
+    for i in 0..pending.len() {
+        let (id, req) = pending[i]
+        if req.url == url && req.method == .Get { return .Some(id) }
+    }
+    .None
+}
+
+/// Count all fetches ever issued to url (any method, replied or not).
+priv fn fl_count_url(t: web.TestApp<State, Msg>, url: str) -> u64 {
+    let count = 0u64
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (_id, req) = fetches[i]
+        if req.url == url { count += 1u64 }
+    }
+    count
+}
+
+/// Count all PUTs ever issued to url; also return the last one's id and
+/// JSON body.
+priv fn fl_puts(t: web.TestApp<State, Msg>, url: str) -> (u64, Option<web.RequestId>, str) {
+    let count = 0u64
+    let last_id: Option<web.RequestId> = .None
+    let last_body = ""
+    let fetches = t.fetches().to_vec()
+    for i in 0..fetches.len() {
+        let (id, req) = fetches[i]
+        if req.method == .Put && req.url == url {
+            count += 1u64
+            last_id = .Some(id)
+            match req.body {
+                .Json(raw) => { last_body = raw.clone() },
+                _ => {},
+            }
+        }
+    }
+    (count, last_id, last_body)
+}
+
+/// Boot with two projects and answer the auto-selected first project's load.
+priv fn fl_boot(mut t: web.TestApp<State, Msg>, snap: str) {
+    fl_reply_projects(mut t)
+    match fl_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, snap) },
+        .None => { assert false },
+    }
+}
+
+/// Boot and fail the auto-selected project's state load: mode 0 = offline,
+/// mode 1 = HTTP 500, mode 2 = malformed 200 (parse/decode failure),
+/// mode 3 = timeout.
+priv fn fl_boot_failed(mut t: web.TestApp<State, Msg>, mode: u64) {
+    fl_reply_projects(mut t)
+    match fl_find_get(t, "/projects/1/state") {
+        .Some(id) => {
+            if mode == 0u64 {
+                t.reply_error(id, .Offline)
+            } else if mode == 1u64 {
+                t.reply_text(id, 500u16, "boom")
+            } else if mode == 2u64 {
+                t.reply_text(id, 200u16, "this is not json")
+            } else {
+                t.reply_error(id, .Timeout)
+            }
+        },
+        .None => { assert false },
+    }
+}
+
+/// Attempt the snapshot-backed mutation battery after a failed load: every
+/// direct mutation must be rejected with reload feedback, no PUT or other
+/// request may fire, and nothing may be marked dirty. Reply-driven mutations
+/// (crafted wizard, chat, and fixture replies under the current generation)
+/// must be refused too — a transient GET failure followed by a successful
+/// PUT must never be able to replace the server snapshot with unloaded state.
+priv fn fl_assert_blocked(mut t: web.TestApp<State, Msg>) {
+    // Direct mutations across every screen that touches snapshot-backed fields.
+    t.send(.Go(.Rules))
+    t.send(.FactInput("intruder"))
+    t.send(.AssertFact)
+    t.send(.LoadExample)
+    t.send(.LoadDemo)
+    t.send(.Go(.Wizard))
+    t.send(.WizardIntentInput("intruder intent"))
+    t.send(.WizardStart)
+    t.send(.Go(.Settings))
+    t.send(.Undo)
+    t.send(.ImportText(FL_SNAP_B))
+    t.send(.ImportState)
+    t.send(.Go(.Assistant))
+    t.send(.ChatInput("hello"))
+    t.send(.ChatSend)
+    assert t.state().facts.len() == 0u64
+    assert t.state().rules.len() == 0u64
+    assert t.state().wizard_intent == ""
+    assert t.state().wizard_pending == false
+    assert t.state().chat_pending == false
+    assert t.state().chat_messages.len() == 0u64
+    assert t.state().state_dirty == false
+    // No request of any kind may fire while the load is failed.
+    assert fl_count_url(t, "/chat") == 0u64
+    assert fl_count_url(t, "/wizard") == 0u64
+    assert fl_count_url(t, "/fixture/golden") == 0u64
+    // Reply-driven mutations under the current generation: crafted wizard,
+    // chat (assert_fact action), and fixture replies must all be refused.
+    let gen = t.state().project_gen
+    let turn = "{\"question\":null,\"progress\":{\"current\":1,\"total\":3},\"done\":false,\"result\":null,\"trace\":[],\"facts\":[\"intruder\"],\"filled_slots\":[\"w\"],\"history\":[],\"error\":null}"
+    let wresp = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(turn) }
+    t.send(.WizardLoaded(gen, .Ok(move wresp)))
+    let chat = "{\"message\":\"ok\",\"action\":{\"type\":\"assert_fact\",\"params\":{\"fact\":\"intruder\"}},\"error\":null}"
+    let cresp = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(chat) }
+    t.send(.ChatLoaded(gen, .Ok(move cresp)))
+    let kb = "{\"facts\":[\"intruder\"],\"rules\":[]}"
+    let fresp = web.Response { status: 200u16, headers: [], body: std.bytes.of_str(kb) }
+    t.send(.FixtureLoaded(gen, .Ok(move fresp)))
+    assert t.state().facts.len() == 0u64
+    assert t.state().rules.len() == 0u64
+    assert t.state().wizard_filled_slots.len() == 0u64
+    assert t.state().wizard_history.len() == 0u64
+    assert t.state().state_dirty == false
+    // No PUT may fire: a save built from cleared, unloaded state would wipe
+    // the project's existing server snapshot.
+    let (puts, _id, _body) = fl_puts(t, "/projects/1/state")
+    assert puts == 0u64
+    // Clear reload feedback reaches the user (toast + sidebar Retry button).
+    let html = t.render_html()
+    assert html.contains("failed to load")
+    assert html.contains("Retry load")
+}
+
+/// Retry the failed load, answer it with the full server snapshot, and
+/// assert the snapshot loads intact and a later PUT carries complete data.
+priv fn fl_retry_and_verify(mut t: web.TestApp<State, Msg>) {
+    t.send(.RetryStateLoad)
+    assert t.state().state_status == "loading"
+    match fl_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, FL_SNAP_FULL) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == ""
+    // The full server snapshot loads intact: facts, rules, and every
+    // wizard field (intent, slots, history, done).
+    assert t.state().facts.len() == 1u64
+    assert t.state().rules.len() == 1u64
+    assert t.state().wizard_intent == "server intent"
+    assert t.state().wizard_filled_slots.len() == 1u64
+    assert t.state().wizard_history.len() == 1u64
+    assert t.state().wizard_done == true
+    // Retry is a no-op once the load is healthy: no new GET fires.
+    let before = t.fetches().len()
+    t.send(.RetryStateLoad)
+    assert t.fetches().len() == before
+    // A later mutation saves the complete snapshot: no server field is
+    // omitted from the PUT body.
+    t.send(.Go(.Rules))
+    t.send(.FactInput("after_reload"))
+    t.send(.AssertFact)
+    let (puts, id, body) = fl_puts(t, "/projects/1/state")
+    assert puts == 1u64
+    assert body.contains("alpha_fact")
+    assert body.contains("after_reload")
+    assert body.contains("alpha rule")
+    assert body.contains("server intent")
+    assert body.contains("slot_a")
+    assert body.contains("Q?")
+    assert body.contains("\"wizard_done\":true")
+    match id {
+        .Some(rid) => { t.reply_text(rid, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().state_dirty == false
+}
+
+test "an offline state load blocks mutations and saves until a retry reloads" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot_failed(mut t, 0u64)
+    assert t.state().state_status == "offline"
+    assert t.render_html().contains("Project state offline")
+    fl_assert_blocked(mut t)
+    fl_retry_and_verify(mut t)
+}
+
+test "an HTTP 500 state load blocks mutations and saves until a retry reloads" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot_failed(mut t, 1u64)
+    assert t.state().state_status == "HTTP 500"
+    assert t.render_html().contains("Project state error: HTTP 500")
+    fl_assert_blocked(mut t)
+    fl_retry_and_verify(mut t)
+}
+
+test "a malformed 200 state load blocks mutations and saves until a retry reloads" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot_failed(mut t, 2u64)
+    assert t.state().state_status == "error"
+    fl_assert_blocked(mut t)
+    fl_retry_and_verify(mut t)
+}
+
+test "a timed-out state load blocks mutations and saves until a retry reloads" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot_failed(mut t, 3u64)
+    assert t.state().state_status == "error"
+    fl_assert_blocked(mut t)
+    fl_retry_and_verify(mut t)
+}
+
+test "a confirmed switch round-trip after a failed load reloads the full snapshot intact" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot(mut t, FL_SNAP_FULL)
+    t.send(.Go(.Rules))
+    // Generation-1 mutation: PUT(A) in flight.
+    t.send(.FactInput("local_edit"))
+    t.send(.AssertFact)
+    let (puts1, id1, _b1) = fl_puts(t, "/projects/1/state")
+    assert puts1 == 1u64
+    // Confirmed switch to B (a save is in flight): B's load fails offline.
+    t.send(.SelectProject(2u64))
+    assert t.state().pending_switch == 2u64
+    t.send(.ConfirmSwitch)
+    assert t.state().active_project_id == 2u64
+    match fl_find_get(t, "/projects/2/state") {
+        .Some(id) => { t.reply_error(id, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().state_status == "offline"
+    // Mutations on B are blocked: no PUT to B's endpoint may fire.
+    t.send(.FactInput("intruder_b"))
+    t.send(.AssertFact)
+    assert t.state().facts.len() == 0u64
+    let (puts_b, _idb, _bb) = fl_puts(t, "/projects/2/state")
+    assert puts_b == 0u64
+    // Switch back to A (clean: nothing unsaved on B): the GET(A) defers
+    // behind the still-in-flight generation-1 PUT(A).
+    t.send(.SelectProject(1u64))
+    assert t.state().pending_switch == 0u64
+    assert t.state().active_project_id == 1u64
+    assert t.state().state_status == "loading"
+    assert fl_find_get(t, "/projects/1/state") is .None
+    // The old PUT(A) settles: only now is the deferred GET(A) issued.
+    match id1 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    match fl_find_get(t, "/projects/1/state") {
+        .Some(id) => { t.reply_text(id, 200u16, FL_SNAP_FULL) },
+        .None => { assert false },
+    }
+    // The full server snapshot loads intact after the round-trip.
+    assert t.state().state_status == ""
+    assert t.state().facts.len() == 1u64
+    assert t.state().rules.len() == 1u64
+    assert t.state().wizard_intent == "server intent"
+    assert t.state().wizard_filled_slots.len() == 1u64
+    assert t.state().wizard_history.len() == 1u64
+    assert t.state().wizard_done == true
+    // A later PUT carries the complete snapshot plus the new mutation.
+    t.send(.FactInput("post_roundtrip"))
+    t.send(.AssertFact)
+    let (puts2, id2, body2) = fl_puts(t, "/projects/1/state")
+    assert puts2 == 2u64
+    assert body2.contains("alpha_fact")
+    assert body2.contains("post_roundtrip")
+    assert body2.contains("server intent")
+    assert body2.contains("\"wizard_done\":true")
+    match id2 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().save_flights.len() == 0u64
+}
+
+test "failed and unmatched save replies leave the registry clean across repeated switches" {
+    let t = web.TestApp.new(app(), ())?
+    fl_boot(mut t, FL_SNAP_A)
+    t.send(.Go(.Rules))
+    t.send(.FactInput("first"))
+    t.send(.AssertFact)
+    let (puts1, id1, _b1) = fl_puts(t, "/projects/1/state")
+    assert puts1 == 1u64
+    assert t.state().save_flights.len() == 1u64
+    // A failed save reply clears its flight and marks the project dirty.
+    match id1 {
+        .Some(id) => { t.reply_error(id, .Offline) },
+        .None => { assert false },
+    }
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().save_failed == true
+    assert t.state().state_dirty == true
+    // An unmatched/crafted save reply has no effect: unknown project id.
+    let gen = t.state().project_gen
+    let ok_resp = web.Response { status: 200u16, headers: [], body: [] }
+    t.send(.StateSaved(gen, 99u64, .Ok(move ok_resp)))
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().save_failed == true
+    assert t.state().state_dirty == true
+    // Wrong generation for a real project id: also no effect.
+    let ok_resp2 = web.Response { status: 200u16, headers: [], body: [] }
+    t.send(.StateSaved(gen + 100u64, 1u64, .Ok(move ok_resp2)))
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().save_failed == true
+    // A new mutation issues a fresh PUT; a crafted reply with the wrong
+    // generation must not clear the real flight.
+    t.send(.FactInput("second"))
+    t.send(.AssertFact)
+    let (puts2, id2, _b2) = fl_puts(t, "/projects/1/state")
+    assert puts2 == 2u64
+    assert t.state().save_flights.len() == 1u64
+    let ok_resp3 = web.Response { status: 200u16, headers: [], body: [] }
+    t.send(.StateSaved(gen + 100u64, 1u64, .Ok(move ok_resp3)))
+    assert t.state().save_flights.len() == 1u64
+    // The real reply clears the flight and settles cleanly.
+    match id2 {
+        .Some(id) => { t.reply_text(id, 200u16, "") },
+        .None => { assert false },
+    }
+    assert t.state().save_flights.len() == 0u64
+    assert t.state().save_failed == false
+    assert t.state().state_dirty == false
+    // Repeated clean switches never leak registry entries or fire PUTs.
+    for i in 0..3u64 {
+        t.send(.SelectProject(2u64))
+        assert t.state().pending_switch == 0u64
+        match fl_find_get(t, "/projects/2/state") {
+            .Some(id) => { t.reply_text(id, 200u16, FL_SNAP_B) },
+            .None => { assert false },
+        }
+        t.send(.SelectProject(1u64))
+        assert t.state().pending_switch == 0u64
+        match fl_find_get(t, "/projects/1/state") {
+            .Some(id) => { t.reply_text(id, 200u16, FL_SNAP_A) },
+            .None => { assert false },
+        }
+        assert t.state().save_flights.len() == 0u64
+    }
+    let (puts3, _id3, _b3) = fl_puts(t, "/projects/1/state")
+    assert puts3 == 2u64
+    let (puts4, _id4, _b4) = fl_puts(t, "/projects/2/state")
+    assert puts4 == 0u64
+}
