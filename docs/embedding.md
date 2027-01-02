@@ -120,6 +120,8 @@ DDL is dialect-specific):
   scoped-state round trip, and delete cascade on pg.
 - Quickstart shell: `DATABASE_URL=postgres://... blood run` in `server/`
   runs the same app on Postgres (`serve_api_pg`); unset runs SQLite.
+  Copy-paste dev quickstart (throwaway Postgres included): README
+  §"PostgreSQL backend (optional)".
 
 ### TLS notes (spike-verified against a self-signed-CA server)
 

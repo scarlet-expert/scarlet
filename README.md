@@ -38,9 +38,10 @@ lifecycle: the LLM decides intent, then strict JSON schema mode generates rules
 in the exact engine format. The assistant can assert facts, create rules, run
 chaining, and prove goals directly.
 
-**Infrastructure** — SQLite persistence through the project-scoped server API,
-structured logging configuration, undo/redo, export/import, golden fixture for
-acceptance testing, property-based tests, and a mobile breakpoint. localStorage
+**Infrastructure** — SQLite (default) or PostgreSQL (`DATABASE_URL`)
+persistence through the project-scoped server API, structured logging
+configuration, undo/redo, export/import, golden fixture for acceptance
+testing, property-based tests, and a mobile breakpoint. localStorage
 stores only the theme preference, not application state.
 
 ## Quick start
@@ -48,9 +49,37 @@ stores only the theme preference, not application state.
 ```sh
 cd server && blood run    # http://localhost:8080
 export MISTRAL_API_KEY=... # optional: enables assistant + wizard questions
-# optional: run on PostgreSQL instead of SQLite (schema auto-dispatches):
-# DATABASE_URL=postgres://user:pass@host:5432/db blood run
 ```
+
+SQLite is the zero-config default. For PostgreSQL, see below.
+
+### PostgreSQL backend (optional)
+
+Postgres is opt-in via one env var (`DATABASE_URL`). The schema is created
+automatically on startup (DDL is dialect-dispatched) and `ensure_schema` is
+idempotent per backend. Switching backends does **not** migrate data — each
+backend keeps its own schema and rows.
+
+With an existing Postgres server:
+
+```sh
+createdb rulewell_dev
+cd server && DATABASE_URL=postgres://user:pass@127.0.0.1:5432/rulewell_dev blood run
+```
+
+Or a throwaway server via Docker (runs in the foreground; use another
+terminal for the rest):
+
+```sh
+docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:18
+PGPASSWORD=postgres createdb -h 127.0.0.1 -U postgres rulewell_dev
+cd server && DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/rulewell_dev blood run
+```
+
+Caveats:
+- Use a TCP host (`127.0.0.1`/`localhost`); the pg client does not support Unix-socket paths.
+- `sslmode` comes from the URL. The client verifies chain + hostname in every verifying mode, so self-signed/internal-CA servers need `sql.pg.OpenWithRoots` roots (see `docs/embedding.md` §2b) or `?sslmode=disable` on trusted networks only. Upstream issue [anomalyco/blood#15354](https://github.com/anomalyco/blood/issues/15354) tracks a possible encrypt-without-verify mode. With no `sslmode` (default `prefer`), a no-TLS local server still works — the client falls back to plaintext.
+- Verify your setup with the env-gated pg tests: `PGHOST=127.0.0.1 PGUSER=... PGDATABASE=rulewell_dev blood test -k "pg backend"` from the repo root. They DROP/recreate tables in `PGDATABASE` — use a disposable database.
 
 Embedding Rulewell's engine, API, or brand in your own Blood project as a
 rev-pinned dependency: see `docs/embedding.md`.
