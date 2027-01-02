@@ -121,6 +121,28 @@ DDL is dialect-specific):
 - Quickstart shell: `DATABASE_URL=postgres://... blood run` in `server/`
   runs the same app on Postgres (`serve_api_pg`); unset runs SQLite.
 
+### TLS notes (spike-verified against a self-signed-CA server)
+
+- The Blood pg client **verifies server certificates in every sslmode,
+  including `require`** — unlike libpq, where `require` means
+  encrypt-without-verify. There is no `verify-ca` mode (only `Disable`,
+  `Prefer`, `Require`, `VerifyFull`). This is an upstream client behavior,
+  not a Rulewell setting.
+- Servers with properly published CA certs work with the default settings.
+- **Servers with self-signed / internal-CA certs**: use
+  `sql.pg.OpenWithRoots(config, move roots)` with
+  `tls.TrustStore.from_pem(ca_pem_bytes)` carrying your internal CA —
+  verified working: `OpenWithRoots` + `Require` + custom CA roots connects
+  and queries successfully against a self-signed-cert server, keeping TLS
+  verification intact. `OpenWithRoots` needs no `std.sys.TlsRoots` layer.
+- `VerifyFull` hostname matching observes DNS SANs; connecting by IP
+  literal may not match an IP SAN (observed: host `127.0.0.1` failed while
+  `localhost` succeeded against the same cert). Use a DNS hostname that
+  matches the certificate's SAN.
+- Interim fallback (security caveat): `sslmode=disable` connects in
+  cleartext — only acceptable inside a trusted network until custom roots
+  are wired.
+
 ## 3. Compose your own routes alongside Rulewell's
 
 Verified by spike: mount the Rulewell service (or any `@derive(http.Api)`
