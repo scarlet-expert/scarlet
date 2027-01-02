@@ -43,22 +43,12 @@ Before implementing any feature or fix, proactively check:
 5. **Blood repo examples** — `references/`, `examples/`, `pkg/ui/examples/`
    in the compiler repo checkout
 
-## Apply established methodology before domain work
+## Methodology (optional)
 
-When your environment provides methodology skills (optional: the MIT-licensed
-collection at github.com/wondelai/skills), load the matching skill by name
-before starting work in these domains. Otherwise apply the named methodology
-directly:
-
-- Code review, refactoring, legacy code → clean code, refactoring patterns,
-  working with legacy code
-- Architecture and data design → clean architecture, system design,
-  data-intensive application design, domain-driven design
-- Performance and releases → web performance, release engineering (Release It!)
-- Web UI work → usability heuristics, refactoring UI, web typography
-- Documentation → technical documentation practice
-- Changes to this file, hooks, or MCP config → audit the agent-harness config
-- Browser verification → playwright-cli (snapshot-based element refs)
+When available, load the matching skill by name before domain work — not an
+allowlist: review → clean-code; architecture → clean-architecture; UI →
+ux-heuristics; docs → technical-documentation; browser → playwright-cli
+(collection: github.com/wondelai/skills). Else apply the practice directly.
 
 ## Choose the best UX option given constraints
 
@@ -138,8 +128,7 @@ and `server/static_tests.blood`.
   PR upstream only for genuine defects found in real usage.
 - **Doc freshness.** Query live symbols/docs via `blood map` / `blood show`
   instead of copying inventories into markdown; keep `AGENTS.md` files
-  ≤ 12 KiB with zero `file:line` refs or broken paths (raised from the
-  upstream blood repo's 8 KiB rule on 2027-01-01 to fit methodology guidance).
+  ≤ 8 KiB with zero `file:line` refs or broken paths (upstream blood repo rule).
 - **Test placement and file size.** Tests live in sibling `*_tests.blood`
   files, never inline in implementation files; keep every `.blood` file
   ≤ 800 lines (blood-web CI invariant) — split by topic as files grow.
