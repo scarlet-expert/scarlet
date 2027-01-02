@@ -125,9 +125,11 @@ DDL is dialect-specific):
 
 - The Blood pg client **verifies server certificates in every sslmode,
   including `require`** — unlike libpq, where `require` means
-  encrypt-without-verify. There is no `verify-ca` mode (only `Disable`,
-  `Prefer`, `Require`, `VerifyFull`). This is an upstream client behavior,
-  not a Rulewell setting.
+  encrypt-without-verify — and enforces **hostname matching (SAN/CN) in
+  every verifying mode** too (coordinator re-spike confirmed: `require` +
+  SAN-matching host succeeds, SAN-mismatched host is rejected). There is no
+  `verify-ca` mode (only `Disable`, `Prefer`, `Require`, `VerifyFull`).
+  This is an upstream client behavior, not a Rulewell setting.
 - Servers with properly published CA certs work with the default settings.
 - **Servers with self-signed / internal-CA certs**: use
   `sql.pg.OpenWithRoots(config, move roots)` with
