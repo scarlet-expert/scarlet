@@ -67,11 +67,19 @@ pub service Projects {
 }
 
 /// Schema startup: creates the tables and the default project, and migrates
-/// any legacy app_state row. Pub so composition roots (guide section 3) can
-/// run it on a fresh database before serving a composed App; needs the
-/// caller's sql.Db layer. serve_api calls this internally as well.
+/// any legacy app_state row. Dispatches on the Db dialect — SQLite DDL
+/// (project_state.blood) or the PostgreSQL variant (pg.blood) — so the same
+/// call works on whichever backend the caller's Db layer provides. Pub so
+/// composition roots (guide section 3) can run it on a fresh database before
+/// serving a composed App; needs the caller's sql.Db layer. serve_api and
+/// serve_api_pg call this internally as well.
 pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
-    ensure_project_state_schema()?
+    match sql.Db.dialect() {
+        .Postgres => ensure_project_state_schema_pg()?,
+        .Sqlite => ensure_project_state_schema()?,
+        .Mysql => fail sql.Error.Usage,
+        .Duckdb => fail sql.Error.Usage,
+    }
 }
 
 /// SQLite-backed implementation of the Projects service. `api_key` enables the

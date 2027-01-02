@@ -12,7 +12,7 @@ storage commands.
 |---|---|---|
 | `engine/` | Rule engine package (`app.expert`) | — |
 | `scenarios/` | Scenario package (`app.scenarios`) | — |
-| `api/` | Embeddable application library (`app.api`) | `api/AGENTS.md` |
+| `api/` | Embeddable application library (`app.api`, SQLite + PostgreSQL) | `api/AGENTS.md` |
 | `brand/` | Brand palette package (`app.brand`) | — |
 | `server/` | Thin quickstart shell (`app.shell`) | `server/AGENTS.md` |
 | `web/` | blood-web v4 island | `web/AGENTS.md` |

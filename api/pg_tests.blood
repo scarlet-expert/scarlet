@@ -1,0 +1,135 @@
+namespace app.api
+
+// PostgreSQL integration tests for the pg backend (pg.blood).
+//
+// Gated on the standard libpq env vars: set PGHOST (plus optional PGPORT,
+// PGUSER, PGPASSWORD, PGDATABASE) to run against a live Postgres; without
+// PGHOST the tests no-op so the standard gate stays green on machines
+// without Postgres. The tests DROP and recreate the Rulewell tables in the
+// database named by PGDATABASE — use a disposable database.
+//
+// Local run (homebrew Postgres):
+//   PGHOST=127.0.0.1 PGUSER=chart PGDATABASE=rulewell_pg_spike \
+//     blood test -k "pg backend"
+
+priv fn pg_config_from_env() -> Option<pg.Config> needs { std.sys.Env } fails { pg.Error } {
+    let host = std.sys.Env.var("PGHOST") ?? ""
+    if host == "" {
+        return .None
+    }
+    let port = std.sys.Env.var("PGPORT") ?? "5432"
+    let user = std.sys.Env.var("PGUSER") ?? "postgres"
+    let password = std.sys.Env.var("PGPASSWORD") ?? ""
+    let database = std.sys.Env.var("PGDATABASE") ?? "postgres"
+    let url = "postgres://${user}:${password}@${host}:${port}/${database}"
+    .Some(pg.Config.from_url(url)?)
+}
+
+@derive(sql.Row, Copy)
+struct CountRow {
+    n: i64,
+}
+
+test "pg backend: schema, CRUD, state round trip, legacy migration" {
+    provide {
+        std.sys.SystemEnv
+    } {
+    let config = match pg_config_from_env()? {
+        .Some(c) => c,
+        .None => return,
+    }
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        tls.Unaudited,
+        crypto.Unaudited,
+        http.DnsLookup,
+        std.Log.Null,
+        http.Client.Stub(http.ClientStubConfig {}),
+        sql.pg.Open(sql.pg.PoolConfig { pg: config }),
+        app.api.Projects.Pg("k", "dist"),
+        app.api.Projects.Http.App,
+        http.Call.Loopback
+    } {
+        // clean slate in the (disposable) target database
+        sql"DROP TABLE IF EXISTS project_state".exec()?
+        sql"DROP TABLE IF EXISTS app_metadata".exec()?
+        sql"DROP TABLE IF EXISTS app_state".exec()?
+        sql"DROP TABLE IF EXISTS projects".exec()?
+
+        // legacy row seeded before startup, to exercise the migration path
+        let legacy = StateSnapshot {
+            facts: ["legacy_fact"],
+            rules: [],
+            wizard_intent: "",
+            wizard_filled_slots: [],
+            wizard_history: [],
+            wizard_done: false,
+        }
+        let legacy_json = std.json.encode(legacy)
+        sql"CREATE TABLE app_state(id BIGINT PRIMARY KEY, snapshot TEXT NOT NULL)".exec()?
+        sql"INSERT INTO app_state(id, snapshot) VALUES(1, $legacy_json)".exec()?
+
+        // dialect dispatch: Db is pg, so ensure_schema runs the pg DDL and
+        // migrates the legacy row into the default project's state
+        app.api.ensure_schema()?
+
+        let api = app.api.Projects.Http.Client { base: "http://local" }
+
+        // legacy migration landed in the default project's scoped state
+        let migrated = api.get_state()?
+        assert migrated.facts.len() == 1u64
+        assert migrated.facts[0u64] == "legacy_fact"
+
+        // CRUD round trip on pg (shared query path)
+        let projects = api.list()?
+        assert projects.len() == 1u64
+        assert projects[0u64].name == "Default Project"
+        let made = api.create(Project.Draft { name: "pg", status: "active", due: .None })?
+        assert made.id == 2u64
+        assert made.due == .None
+        let updated = api.update(2u64, Project.Draft { name: "pg2", status: "paused", due: .Some("2027-12-31") })?
+        assert updated.name == "pg2"
+        assert updated.status == "paused"
+        assert updated.due == .Some("2027-12-31")
+        let fetched = api.get(2u64)?
+        assert fetched.name == "pg2"
+
+        // scoped state round trip through pg TEXT column (JSON encode/decode)
+        let snapshot = StateSnapshot {
+            facts: ["a", "b"],
+            rules: [],
+            wizard_intent: "intent",
+            wizard_filled_slots: ["s1"],
+            wizard_history: [],
+            wizard_done: false,
+        }
+        api.put_project_state(2u64, snapshot)?
+        let loaded = api.get_project_state(2u64)?
+        assert loaded.facts.len() == 2u64
+        assert loaded.facts[1u64] == "b"
+        assert loaded.wizard_intent == "intent"
+        assert loaded.wizard_filled_slots[0u64] == "s1"
+
+        // delete cascade removes owned state in the same transaction
+        api.delete(2u64)?
+        assert (try api.get_project_state(2u64)) is .Err(http.ClientError.Response { status: 404u16, .. })
+        let remaining = api.list()?
+        assert remaining.len() == 1u64
+    }
+    }
+}
+
+test "pg backend: sqlite path untouched — dialect dispatch reads Sqlite for memory db" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        sql.sqlite.Memory
+    } {
+        let d = sql.Db.dialect()
+        assert d == .Sqlite
+        app.api.ensure_schema()?
+        let count = sql"SELECT COUNT(*) AS n FROM projects".query_one<CountRow>()?
+        assert count.n == 1i64
+    }
+}

@@ -1,22 +1,44 @@
 namespace app.shell
 
 /// Rulewell quickstart shell: the runnable root project. It provides the host
-/// authority and host layers (Host, tasks, tls, http client, logging, SQLite)
-/// and delegates the application to the embeddable app.api library. Consumers
-/// embedding Rulewell write their own root like this one — see
-/// docs/embedding.md.
-pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+/// authority and host layers, then delegates the application to the embeddable
+/// app.api library. Consumers embedding Rulewell write their own root like
+/// this one — see docs/embedding.md.
+///
+/// Backend selection via env (12-factor style):
+/// - DATABASE_URL unset (default): SQLite at ./projects.db via serve_api.
+/// - DATABASE_URL=postgres://user:pass@host:5432/db: PostgreSQL via
+///   sql.pg.Open + serve_api_pg (sslmode comes from the URL; append
+///   ?sslmode=require for TLS). ensure_schema dispatches on the Db dialect.
+pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict, sql.Error, pg.Error } {
     let api_key = std.sys.Env.var("MISTRAL_API_KEY") ?? ""
-    provide {
-        std.sys.Host,
-        std.tasks.PoolTasks,
-        tls.Unaudited,
-        http.Client.Live,
-        http.DnsLookup,
-        std.Log.Null,
-        log.Stderr(log.Stderr.Config { format: .Text, min_level: .Debug }),
-        sql.sqlite.Open("projects.db", .{})
-    } {
-        app.api.serve_api(api_key, 8080u16, "../web/dist")?
+    let db_url = std.sys.Env.var("DATABASE_URL") ?? ""
+    if db_url == "" {
+        provide {
+            std.sys.Host,
+            std.tasks.PoolTasks,
+            tls.Unaudited,
+            http.Client.Live,
+            http.DnsLookup,
+            std.Log.Null,
+            log.Stderr(log.Stderr.Config { format: .Text, min_level: .Debug }),
+            sql.sqlite.Open("projects.db", .{})
+        } {
+            app.api.serve_api(api_key, 8080u16, "../web/dist")?
+        }
+    } else {
+        provide {
+            std.sys.Host,
+            std.tasks.PoolTasks,
+            tls.Unaudited,
+            crypto.Unaudited,
+            http.Client.Live,
+            http.DnsLookup,
+            std.Log.Null,
+            log.Stderr(log.Stderr.Config { format: .Text, min_level: .Debug }),
+            sql.pg.Open(sql.pg.PoolConfig { pg: pg.Config.from_url(db_url)? })
+        } {
+            app.api.serve_api_pg(api_key, 8080u16, "../web/dist")?
+        }
     }
 }

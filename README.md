@@ -48,6 +48,8 @@ stores only the theme preference, not application state.
 ```sh
 cd server && blood run    # http://localhost:8080
 export MISTRAL_API_KEY=... # optional: enables assistant + wizard questions
+# optional: run on PostgreSQL instead of SQLite (schema auto-dispatches):
+# DATABASE_URL=postgres://user:pass@host:5432/db blood run
 ```
 
 Embedding Rulewell's engine, API, or brand in your own Blood project as a
