@@ -1,4 +1,4 @@
-namespace app
+namespace app.api
 
 // Mistral API request/response structs
 @derive(std.Json)

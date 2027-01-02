@@ -1,4 +1,4 @@
-namespace app
+namespace app.api
 
 priv fn list_projects() -> Vec<Project> needs { sql.Db, std.Log } fails { ProjectError } {
     std.Log.debug("list projects")

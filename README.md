@@ -50,6 +50,9 @@ cd server && blood run    # http://localhost:8080
 export MISTRAL_API_KEY=... # optional: enables assistant + wizard questions
 ```
 
+Embedding Rulewell's engine, API, or brand in your own Blood project as a
+rev-pinned dependency: see `docs/embedding.md`.
+
 The umbrella golden fixture contains 2 facts and 3 rules. Load it with
 **Load demo** or `GET /fixture/golden`.
 

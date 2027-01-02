@@ -1,5 +1,5 @@
 /// Tests for project persistence and the HTTP CRUD API.
-namespace app
+namespace app.api
 
 test "projects crud over loopback retains the dedicated default project" {
     provide {
@@ -9,7 +9,7 @@ test "projects crud over loopback retains the dedicated default project" {
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
         sql.sqlite.Memory,
-        Projects.Sql("test-key"),
+        Projects.Sql("test-key", "dist"),
         Projects.Http.App,
         http.Call.Loopback
     } {
@@ -39,7 +39,7 @@ test "project deletion cleans up only that project's state" {
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
         sql.sqlite.Memory,
-        Projects.Sql("test-key"),
+        Projects.Sql("test-key", "dist"),
         Projects.Http.App,
         http.Call.Loopback
     } {

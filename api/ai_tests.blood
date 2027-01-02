@@ -1,5 +1,5 @@
 /// Tests for wizard chaining and multi-turn state accumulation.
-namespace app
+namespace app.api
 
 // ── E2E contract test: wizard with chaining trace ───────────────────────────
 

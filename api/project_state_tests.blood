@@ -1,5 +1,5 @@
 /// Tests for transactional legacy migration and default-project initialization.
-namespace app
+namespace app.api
 
 priv fn seed_legacy_snapshot(snapshot: str) -> Project needs { sql.Db } fails { sql.Error } {
     let _ = sql"CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, due TEXT)".exec()?

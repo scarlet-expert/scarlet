@@ -1,0 +1,163 @@
+namespace app.api
+
+/// HTTP API surface of the Rulewell core: project CRUD, scoped state,
+/// assistant/wizard routes, static UI serving, and the golden fixture.
+/// Embedders compose this service into their own root project (see
+/// docs/embedding.md): provide the host layers, then mount or serve this API.
+@derive(http.Api)
+pub service Projects {
+    @http.get(path: "/")
+    fn ui() -> http.Response
+
+    @http.get(path: "/static/{file}")
+    fn static_file(file: str) -> http.Response fails { ProjectError }
+
+    @http.get(path: "/favicon.ico")
+    fn favicon() -> http.Response
+
+    @http.get(path: "/projects")
+    fn list() -> Vec<Project> fails { ProjectError }
+
+    @http.get(path: "/projects/{id}")
+    fn get(id: u64) -> Project fails { ProjectError }
+
+    @http.post(path: "/projects", status: 201)
+    @http.body(draft)
+    fn create(draft: Project.Draft) -> Project fails { ProjectError }
+
+    @http.put(path: "/projects/{id}")
+    @http.body(draft)
+    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError }
+
+    @http.delete(path: "/projects/{id}")
+    fn delete(id: u64) -> () fails { ProjectError }
+
+    @http.get(path: "/projects/{id}/state")
+    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError }
+
+    @http.put(path: "/projects/{id}/state")
+    @http.body(snapshot)
+    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError }
+
+    @http.post(path: "/rules/generate")
+    @http.body(req)
+    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError }
+
+    @http.post(path: "/intent/parse")
+    @http.body(req)
+    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError }
+
+    @http.post(path: "/chat")
+    @http.body(req)
+    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError }
+
+    @http.post(path: "/wizard")
+    @http.body(req)
+    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError }
+
+    @http.get(path: "/state")
+    fn get_state() -> StateSnapshot fails { ProjectError }
+
+    @http.put(path: "/state")
+    @http.body(snapshot)
+    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError }
+
+    @http.get(path: "/fixture/golden")
+    fn get_golden_fixture() -> app.expert.Knowledge
+}
+
+priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    ensure_project_state_schema()?
+}
+
+/// SQLite-backed implementation of the Projects service. `api_key` enables the
+/// Mistral-backed routes (empty disables them); `static_root` is the directory
+/// serving the web island (the admin console), relative to the process cwd.
+pub layer Projects.Sql(move api_key: str, move static_root: str): Projects needs { sql.Db, std.sys.Fs, http.Client, std.Log } {
+    fn ui() -> http.Response {
+        http.Response.status(303).with_header("Location", "/static/index.html")
+    }
+
+    fn static_file(file: str) -> http.Response fails { ProjectError } {
+        read_static(static_root, file)?
+    }
+
+    fn favicon() -> http.Response {
+        http.Response.no_content()
+    }
+
+    fn list() -> Vec<Project> fails { ProjectError } {
+        list_projects()?
+    }
+
+    fn get(id: u64) -> Project fails { ProjectError } {
+        get_project(id)?
+    }
+
+    fn create(draft: Project.Draft) -> Project fails { ProjectError } {
+        create_project(draft)?
+    }
+
+    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError } {
+        update_project(id, draft)?
+    }
+
+    fn delete(id: u64) -> () fails { ProjectError } {
+        delete_project(id)?
+    }
+
+    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError } {
+        load_project_state(id)?
+    }
+
+    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError } {
+        save_project_state(id, snapshot)?
+    }
+
+    fn get_state() -> StateSnapshot fails { ProjectError } {
+        load_state()?
+    }
+
+    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError } {
+        save_state(snapshot)?
+    }
+
+    fn get_golden_fixture() -> app.expert.Knowledge {
+        std.Log.info("get_golden_fixture")
+        app.expert.golden_fixture()
+    }
+
+    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError } {
+        generate_rule_with_mistral(api_key, req)
+    }
+
+    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError } {
+        parse_intent_with_mistral(api_key, req)
+    }
+
+    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError } {
+        chat_with_mistral(api_key, req)
+    }
+
+    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError } {
+        run_wizard(api_key, req)
+    }
+}
+
+/// Embeddable entry point: runs the full Rulewell API on `port`, serving the
+/// admin console from `static_root`. The caller (root project) provides the
+/// host authority and host layers — std.sys.Host, tasks, tls, http client,
+/// logging, and the sql.Db layer — and this helper wires only the
+/// application-level layers on top. Host services are declared as needs, never
+/// provided here (Blood refuses Host wiring outside the root project).
+pub fn serve_api(move api_key: str, port: u16, move static_root: str) needs { std.sys.Host, http.Client, std.Log, sql.Db, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    provide {
+        Projects.Sql(api_key, static_root),
+        Projects.Http.App
+    } {
+        ensure_schema()?
+        std.Log.info("server starting", [std.log.Field.Uint("port", port.to_u64())])
+        std.sys.Stdio.eprintln("http://localhost:${port}/ (UI) · /projects (JSON API)")
+        http.serve(port)?
+    }
+}

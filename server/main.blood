@@ -1,142 +1,10 @@
-namespace app
+namespace app.shell
 
-@derive(http.Api)
-service Projects {
-    @http.get(path: "/")
-    fn ui() -> http.Response
-
-    @http.get(path: "/static/{file}")
-    fn static_file(file: str) -> http.Response fails { ProjectError }
-
-    @http.get(path: "/favicon.ico")
-    fn favicon() -> http.Response
-
-    @http.get(path: "/projects")
-    fn list() -> Vec<Project> fails { ProjectError }
-
-    @http.get(path: "/projects/{id}")
-    fn get(id: u64) -> Project fails { ProjectError }
-
-    @http.post(path: "/projects", status: 201)
-    @http.body(draft)
-    fn create(draft: Project.Draft) -> Project fails { ProjectError }
-
-    @http.put(path: "/projects/{id}")
-    @http.body(draft)
-    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError }
-
-    @http.delete(path: "/projects/{id}")
-    fn delete(id: u64) -> () fails { ProjectError }
-
-    @http.get(path: "/projects/{id}/state")
-    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError }
-
-    @http.put(path: "/projects/{id}/state")
-    @http.body(snapshot)
-    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError }
-
-    @http.post(path: "/rules/generate")
-    @http.body(req)
-    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError }
-
-    @http.post(path: "/intent/parse")
-    @http.body(req)
-    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError }
-
-    @http.post(path: "/chat")
-    @http.body(req)
-    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError }
-
-    @http.post(path: "/wizard")
-    @http.body(req)
-    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError }
-
-    @http.get(path: "/state")
-    fn get_state() -> StateSnapshot fails { ProjectError }
-
-    @http.put(path: "/state")
-    @http.body(snapshot)
-    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError }
-
-    @http.get(path: "/fixture/golden")
-    fn get_golden_fixture() -> app.expert.Knowledge
-}
-
-fn ensure_schema() needs { sql.Db } fails { sql.Error } {
-    ensure_project_state_schema()?
-}
-
-layer Projects.Sql(move api_key: str): Projects needs { sql.Db, std.sys.Fs, http.Client, std.Log } {
-    fn ui() -> http.Response {
-        http.Response.status(303).with_header("Location", "/static/index.html")
-    }
-
-    fn static_file(file: str) -> http.Response fails { ProjectError } {
-        read_static(STATIC_ROOT, file)?
-    }
-
-    fn favicon() -> http.Response {
-        http.Response.no_content()
-    }
-
-    fn list() -> Vec<Project> fails { ProjectError } {
-        list_projects()?
-    }
-
-    fn get(id: u64) -> Project fails { ProjectError } {
-        get_project(id)?
-    }
-
-    fn create(draft: Project.Draft) -> Project fails { ProjectError } {
-        create_project(draft)?
-    }
-
-    fn update(id: u64, draft: Project.Draft) -> Project fails { ProjectError } {
-        update_project(id, draft)?
-    }
-
-    fn delete(id: u64) -> () fails { ProjectError } {
-        delete_project(id)?
-    }
-
-    fn get_project_state(id: u64) -> StateSnapshot fails { ProjectError } {
-        load_project_state(id)?
-    }
-
-    fn put_project_state(id: u64, snapshot: StateSnapshot) -> () fails { ProjectError } {
-        save_project_state(id, snapshot)?
-    }
-
-    fn get_state() -> StateSnapshot fails { ProjectError } {
-        load_state()?
-    }
-
-    fn put_state(snapshot: StateSnapshot) -> () fails { ProjectError } {
-        save_state(snapshot)?
-    }
-
-    fn get_golden_fixture() -> app.expert.Knowledge {
-        std.Log.info("get_golden_fixture")
-        app.expert.golden_fixture()
-    }
-
-    fn generate_rule(req: RuleGenRequest) -> RuleGenResponse fails { ProjectError } {
-        generate_rule_with_mistral(api_key, req)
-    }
-
-    fn parse_intent(req: IntentParseRequest) -> IntentParseResponse fails { ProjectError } {
-        parse_intent_with_mistral(api_key, req)
-    }
-
-    fn chat(req: ChatRequest) -> ChatResponse fails { ProjectError } {
-        chat_with_mistral(api_key, req)
-    }
-
-    fn wizard(req: WizardRequest) -> WizardResponse fails { ProjectError } {
-        run_wizard(api_key, req)
-    }
-}
-
+/// Rulewell quickstart shell: the runnable root project. It provides the host
+/// authority and host layers (Host, tasks, tls, http client, logging, SQLite)
+/// and delegates the application to the embeddable app.api library. Consumers
+/// embedding Rulewell write their own root like this one — see
+/// docs/embedding.md.
 pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     let api_key = std.sys.Env.var("MISTRAL_API_KEY") ?? ""
     provide {
@@ -147,13 +15,8 @@ pub fn main() needs { std.sys.Env } fails { std.sys.IoError, http.RouteConflict,
         http.DnsLookup,
         std.Log.Null,
         log.Stderr(log.Stderr.Config { format: .Text, min_level: .Debug }),
-        sql.sqlite.Open("projects.db", .{}),
-        Projects.Sql(move api_key),
-        Projects.Http.App
+        sql.sqlite.Open("projects.db", .{})
     } {
-        ensure_schema()?
-        std.Log.info("server starting", [std.log.Field.Str("port", "8080")])
-        std.sys.Stdio.eprintln("http://localhost:8080/ (UI) · /projects (JSON API)")
-        http.serve(8080)?
+        app.api.serve_api(api_key, 8080u16, "../web/dist")?
     }
 }

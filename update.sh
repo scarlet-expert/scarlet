@@ -15,13 +15,13 @@ export BLOOD_TOOLCHAIN_AUTO=1
 echo "== Blood compiler =="
 blood update
 
-echo "== server package deps =="
+echo "== workspace package deps =="
 (cd server && blood pkg update && blood pkg lock)
 
 echo "== web package deps (blood-web dev branch) =="
 (cd web && blood pkg update && blood pkg lock)
 
-echo "== verify: server =="
+echo "== verify: workspace =="
 (cd server && blood check && blood test)
 
 echo "== verify: web =="

@@ -23,9 +23,9 @@ authority for logical consistency or hide reasoning behind generated text.
 | Context | Responsibility | Boundary and integration |
 |---|---|---|
 | Core reasoning (`app.expert`) | Pure facts, rules, literals, forward/backward chaining, traces, validation, and golden fixtures. | No effects. Workspace member package in `engine/` (`engine/package.blood`), staged into web and native builds. |
-| Scenario expectations (`app.scenarios`) | Deterministic derived-fact and goal expectations, traces, findings, and pass results. | Library-only; no HTTP route. Calls the pure engine without mutating input. |
-| Projects and state (server) | HTTP JSON API, project CRUD, scoped snapshots, default-project migration, and static files. | SQLite adapter and transactional schema/startup logic in `server/`. |
-| AI adapters (server) | Rule generation, intent parsing, chat, and guided wizard calls. | Mistral is optional and behind `server/ai.blood`; domain code does not depend on a vendor model. |
+| Scenario expectations (`app.scenarios`) | Deterministic derived-fact and goal expectations, traces, findings, and pass results. | Library-only package in `scenarios/`; no HTTP route. Calls the pure engine without mutating input. |
+| Projects and state (`app.api`) | HTTP JSON API, project CRUD, scoped snapshots, default-project migration, and static files. | Embeddable library package in `api/` (namespace `app.api`); SQLite adapter and transactional schema/startup logic; served by the thin shell in `server/` or any consumer root (see `docs/embedding.md`). |
+| AI adapters (`app.api`) | Rule generation, intent parsing, chat, and guided wizard calls. | Mistral is optional and behind `api/ai.blood`; domain code does not depend on a vendor model. |
 | Web island (`starter`) | Declarative DOM UI, reducer, async subscriptions, active-project selection, and scoped persistence. | blood-web v4 host dispatch and fetch subscriptions; server persistence by design rather than the runtime's opt-in storage commands. |
 | Legacy native (`preview`) | Optional pkg/ui Wasm preview retained for a future native desktop path. | Not served by the API server; state resets on reload. |
 
@@ -175,9 +175,10 @@ stay outside the pure reasoning context.
 ## 5. Acceptance and evidence map
 
 - **Engine package:** 17 tests (`app.expert.*`: unit, property, golden,
-  validation). **Server:** 22 tests (13 app, 9 scenario). Workspace-wide
-  `blood test` runs all 39. Engine
-  and scenario property tests use the `verify` package with 200 trials each.
+  validation). **API library:** 13 tests (`app.api.*`). **Scenarios
+  package:** 9 tests (`app.scenarios.*`). Workspace-wide `blood test` runs
+  all 39. Engine, API, and scenario property tests use the `verify` package
+  with 200 trials each.
 - **Web:** 51 tests total: 25 starter, 8 project-state, 7 persistence, 5 race,
   and 6 failed-load tests. Coverage includes project isolation, stale replies,
   unsaved switches, import/export, no-active-project behavior, rapid mutations,

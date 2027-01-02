@@ -1,0 +1,11 @@
+Package {
+    name: "app.scenarios"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "app.expert", caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

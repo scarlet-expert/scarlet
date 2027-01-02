@@ -1,15 +1,15 @@
-namespace app
+namespace app.api
 
 // The blood-web island (web/dist) is built separately by web/build.sh;
-// this server serves it so `blood run` delivers the full UI on one URL.
-// Relative to the app/ working directory.
-const STATIC_ROOT: str = "../web/dist"
+// the API serves it so a root project delivers the full UI on one URL.
+// The serving directory is a Projects.Sql layer parameter (static_root),
+// so embedders choose their own path.
 
-fn valid_static_name(file: str) -> bool {
+priv fn valid_static_name(file: str) -> bool {
     file.len() > 0 && !file.contains("/") && !file.contains("..") && !file.starts_with(".")
 }
 
-fn static_content_type(file: str) -> str {
+priv fn static_content_type(file: str) -> str {
     if file.ends_with(".html") { "text/html; charset=utf-8" }
     else if file.ends_with(".js") { "text/javascript; charset=utf-8" }
     else if file.ends_with(".css") { "text/css; charset=utf-8" }
@@ -22,7 +22,7 @@ fn static_content_type(file: str) -> str {
     else { "application/octet-stream" }
 }
 
-fn read_static(root: str, file: str) -> http.Response needs { std.sys.Fs } fails { ProjectError } {
+priv fn read_static(root: str, file: str) -> http.Response needs { std.sys.Fs } fails { ProjectError } {
     if !valid_static_name(file) { fail ProjectError.NotFound }
     let path = "${root}/${file}"
     if !(std.sys.Fs.exists(path) ?? false) { fail ProjectError.NotFound }

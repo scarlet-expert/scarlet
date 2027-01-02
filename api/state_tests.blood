@@ -1,5 +1,5 @@
 /// Tests for project-scoped and legacy state snapshot persistence.
-namespace app
+namespace app.api
 
 priv fn make_state_snapshot(fact: str, done: bool) -> StateSnapshot {
     let history = Vec.with_capacity<WizardQA>(1)
@@ -57,7 +57,7 @@ test "e2e: legacy state persistence round-trip preserves the snapshot shape" {
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
         sql.sqlite.Memory,
-        Projects.Sql("test-key"),
+        Projects.Sql("test-key", "dist"),
         Projects.Http.App,
         http.Call.Loopback
     } {
@@ -76,7 +76,7 @@ test "project state routes isolate snapshots and reject unknown projects" {
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
         sql.sqlite.Memory,
-        Projects.Sql("test-key"),
+        Projects.Sql("test-key", "dist"),
         Projects.Http.App,
         http.Call.Loopback
     } {
@@ -113,7 +113,7 @@ test "legacy state routes read and write only the default project" {
         std.Log.Null,
         http.Client.Stub(http.ClientStubConfig {}),
         sql.sqlite.Memory,
-        Projects.Sql("test-key"),
+        Projects.Sql("test-key", "dist"),
         Projects.Http.App,
         http.Call.Loopback
     } {

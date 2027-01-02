@@ -1,16 +1,14 @@
 Package {
-    name: "app"
+    name: "app.shell"
     version: "0.1.0"
-    entry: "app.main"
+    entry: "app.shell.main"
+    caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
-        Dep { name: "app.expert", caps: [] }
-    ]
-    test_deps: [
-        Dep { name: "verify", source: .Blood }
+        Dep { name: "app.api", caps: [.Clock, .Db, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
     ]
 }

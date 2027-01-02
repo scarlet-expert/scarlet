@@ -2,8 +2,9 @@
 
 The pkg/ui Wasm app (`projects.blood`, namespace `preview`), kept so the pkg/ui
 path stays viable for future native desktop apps. The current web UI is the
-blood-web island in `../web/`; the API server lives in `../server/` and the
-rule engine in `../engine/`. Project overview and quick commands: `../AGENTS.md`.
+blood-web island in `../web/`; the API library lives in `../api/` (served by
+the shell in `../server/`) and the rule engine in `../engine/`. Project
+overview and quick commands: `../AGENTS.md`.
 
 ## Skills — consult before editing
 

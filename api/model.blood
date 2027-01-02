@@ -1,4 +1,4 @@
-namespace app
+namespace app.api
 
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Project {

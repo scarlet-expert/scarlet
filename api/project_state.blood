@@ -1,4 +1,4 @@
-namespace app
+namespace app.api
 
 // ── Project-state schema and legacy default-project migration ───────────────
 

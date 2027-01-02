@@ -10,18 +10,21 @@ storage commands.
 
 | Folder | What it is | Details |
 |---|---|---|
-| `engine/` | Pure rule engine package (`app.expert`), workspace member | — |
-| `server/` | HTTP+SQLite API, deterministic scenarios (`app.scenarios`) | `server/AGENTS.md` |
-| `web/` | Current blood-web v4 island (declarative DOM, selectable text) | `web/AGENTS.md` |
-| `native/` | Legacy pkg/ui Wasm app (native desktop option) | `native/AGENTS.md` |
+| `engine/` | Rule engine package (`app.expert`) | — |
+| `scenarios/` | Scenario package (`app.scenarios`) | — |
+| `api/` | Embeddable application library (`app.api`) | `api/AGENTS.md` |
+| `server/` | Thin quickstart shell (`app.shell`) | `server/AGENTS.md` |
+| `web/` | blood-web v4 island | `web/AGENTS.md` |
+| `native/` | Legacy pkg/ui Wasm app | `native/AGENTS.md` |
 | `specs/` | Requirements baseline and feature template | `specs/README.md` |
+| `docs/` | Consumer embedding guide | `docs/embedding.md` |
 | `update.sh` | Upgrade compiler and server/web deps, then verify | — |
 
-Package and namespace names (`app`, `app.expert`, `app.scenarios`, `starter`)
-are independent of folder names and intentionally unchanged. The root
-`workspace.blood` groups `engine` + `server`; grants, `package.lock`, and
-`blood-lint.json` live at the repo root. `web/` and `native/` stay non-member
-packages with staged-copy builds.
+Namespaces match package names (Blood rule for fetched packages): `app.api`,
+`app.expert`, `app.scenarios`, `app.shell`, `starter`. Root `workspace.blood`
+groups `engine` + `scenarios` + `api` + `server`; grants, `package.lock`,
+`blood-lint.json` live at the root. `web/`/`native/`: non-member staged-copy
+packages. Embedding: `docs/embedding.md`.
 
 ## Skills — consult before writing Blood code
 
