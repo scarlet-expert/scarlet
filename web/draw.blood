@@ -37,9 +37,9 @@ priv fn draw_header(mut v: web.View<Msg>) {
         v.div(class: "header-brand") { v =>
             v.el("img", web.Attrs { class: "header-logo" }) { v =>
                 v.attr("src", "logo-header.svg")
-                v.attr("alt", "Scarlet logo")
+                v.attr("alt", "Rulewell logo")
             }
-            v.span(class: "app-title") { v => v.text("Scarlet") }
+            v.span(class: "app-title") { v => v.text("Rulewell") }
         }
         v.div(class: "header-actions") { v =>
             v.span(class: "header-meta") { v => v.text("blood-web v4 island · expert system") }

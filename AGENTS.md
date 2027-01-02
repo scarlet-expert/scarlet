@@ -1,9 +1,9 @@
-# Scarlet — project guide
+# Rulewell — project guide
 
-Scarlet: a propositional expert system with forward and backward chaining,
+Rulewell: a propositional expert system with forward and backward chaining,
 a plain-language rule builder, a guided interview wizard, an LLM assistant,
 and a themed blood-web v4 web app. State persists to SQLite through the
-project-scoped server API by design; Scarlet does not use the runtime's opt-in
+project-scoped server API by design; Rulewell does not use the runtime's opt-in
 storage commands.
 
 ## Folder layout
@@ -105,7 +105,7 @@ Integrated delta files are removed; git is the completed-change history.
 
 ## Conventions
 
-- **Upstream is authoritative.** Adapt Scarlet to anomaly-org compiler,
+- **Upstream is authoritative.** Adapt Rulewell to anomaly-org compiler,
   blood-web, and package changes rather than forking old APIs. Rev pins are
   temporary compatibility holds. Follow the toolchain's
   `share/migrations/UPGRADE.md`; fork + PR upstream only for genuine defects.

@@ -1,4 +1,4 @@
-/// Scarlet web island — blood-web v4 (single-entry bw_call ABI).
+/// Rulewell web island — blood-web v4 (single-entry bw_call ABI).
 /// Dep pinned by rev: dev HEAD churns fast (the island contract was renamed
 /// multiple times during the v4 spike: Part -> App, abi.serve -> host.dispatch,
 /// key-fetch -> Request/Query/Subs). Repin deliberately when upgrading.

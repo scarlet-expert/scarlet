@@ -1,7 +1,7 @@
-# Scarlet requirements
+# Rulewell requirements
 
 This set is for contributors and coding agents planning changes to the public
-Scarlet repository. It connects a user job and evidence to a testable change
+Rulewell repository. It connects a user job and evidence to a testable change
 delta, then records the evidence needed to integrate it. It contains only
 public open-core information.
 

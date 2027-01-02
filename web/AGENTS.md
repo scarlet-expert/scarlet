@@ -38,7 +38,7 @@ rather than fork. The machine default may differ, so set
   fetch subscriptions (`listen`/`Subs.response`), only via the **active
   project's** endpoints (`GET/PUT /projects/{id}/state`; legacy `/state`
   unused). The pinned package ships opt-in IndexedDB, clipboard, and file
-  commands; Scarlet persistence does not use them. The current build omits the
+  commands; Rulewell persistence does not use them. The current build omits the
   lazy `blood-host.min.js` chunk. `on_mount` fetches
   `/projects`; auto-selection then loads scoped state through `switch_project`
   and `listen`. Selection is session-local; switching clears project-scoped
@@ -113,8 +113,10 @@ rather than fork. The machine default may differ, so set
 - **Theming**: `data-theme` on `<html>`, persisted by v4 taps under
   `localStorage["bw:data-theme"]` (`Tap.DocAttr` on the header Light/Dark
   buttons); `host/index.html`'s no-FOUC init script reads it.
-- **Palette**: `tools/palette.py` generates `host/palette.css` from scarlet
-  (hue 25), triadic semantic hues, and warm neutrals (hue 70) — graph fills
+- **Palette**: `tools/palette.py` generates `host/palette.css` from a warm
+  red anchor (hue 23, the Blood ecosystem crimson of blood-lang.org and
+  laravelblood.com), triadic semantic hues, and warm neutrals (hue 68) —
+  graph fills
   `--graph-fact/derived/derivable/unknown` plus `-text` vars. Edit
   `BASE_HUE`/`TOKENS` and rebuild; never edit `host/palette.css` by hand.
 - **Rule graph**: `draw.blood` currently injects trusted SVG markup with

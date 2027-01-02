@@ -1,6 +1,6 @@
-# Scarlet
+# Rulewell
 
-<img src="web/host/logo-header.svg" alt="Scarlet logo" width="100"/>
+<img src="web/host/logo-header.svg" alt="Rulewell logo" width="100"/>
 
 *an expert system written in blood*
 
@@ -10,7 +10,7 @@ explainable.
 
 ## Why
 
-LLMs hallucinate. Pure rule engines can't understand natural language. Scarlet
+LLMs hallucinate. Pure rule engines can't understand natural language. Rulewell
 splits the work: the LLM interprets what you mean, the engine derives what
 follows. Every conclusion is traceable to the rules and facts that produced it.
 

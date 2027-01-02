@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Scarlet island (blood-web v4) and assemble a static site in dist/.
+# Build the Rulewell island (blood-web v4) and assemble a static site in dist/.
 # Serve dist/ with any static file server, e.g.:
 #   python3 -m http.server 8080 -d dist
 # or use the API server: cd ../server && blood run (serves dist/ at /static/).

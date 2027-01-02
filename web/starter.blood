@@ -1,10 +1,10 @@
-/// Scarlet v4 host contract: one bw_call export dispatching to the app.
+/// Rulewell v4 host contract: one bw_call export dispatching to the app.
 /// Replaces the v1 bw_open/bw_mount/bw_event/bw_notify/bw_flush/bw_close set
 /// and the std.hot box-handle management (the v4 dispatcher owns the wire).
 namespace starter
 
 pub fn app() -> web.App<State, Msg> {
-    web.App.from("scarlet", init, draw, on)
+    web.App.from("rulewell", init, draw, on)
         .on_mount(on_mount)
         .listen(listen)
 }

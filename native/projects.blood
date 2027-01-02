@@ -1,4 +1,4 @@
-/// Scarlet: projects CRUD plus a business-rule expert system.
+/// Rulewell: projects CRUD plus a business-rule expert system.
 /// pkg/ui web preview (Wasm, zero imports). App shell: header, sidebar, content.
 /// Self-contained: all state lives in the Wasm model and resets on reload.
 namespace preview
@@ -90,7 +90,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let nav_label = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(56.0), style: header_st, align: .Center }) { mut v =>
-            v.text("app-title", "Scarlet", title)
+            v.text("app-title", "Rulewell", title)
             v.space()
             v.text("header-meta", "pkg/ui · Wasm", muted)
         }
