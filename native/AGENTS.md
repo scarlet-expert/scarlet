@@ -31,3 +31,11 @@ and `wasm-ld` (Homebrew's `llvm` formula does not ship it; wasi-sdk does).
 Machine-local paths come from `.env` or environment variables: `BLOOD_REPO`
 (Blood repo checkout, default `../blood`) and `WASI_SDK` / `BLOOD_WASM_LD`
 (wasm-ld). Build output goes to `dist/` (gitignored).
+
+## Status and toolchain
+
+This is a legacy preview only: the API server does not serve it, `update.sh`
+does not upgrade it, and recent verification covered the server and web island
+rather than this native path. The server/web lockfiles target Blood `0.0.30`;
+set `BLOOD_TOOLCHAIN=0.0.30` explicitly for compatible builds because the
+machine default may differ.

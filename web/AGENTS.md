@@ -18,52 +18,49 @@ export; runtime JS vendored into `dist/` by `build.sh`; styles in
 ## Dependency
 
 `web` comes from `github.com/anomalyco/blood-web` via `package.blood`,
-**pinned by `rev`** (currently `8c56caf`, targeting Blood `0.0.28`) and locked
-in `package.lock`; `build.sh` vendors the runtime JS from the same rev —
-pinning is deliberate (dev HEAD churns fast). Upstream is authoritative (see
-`../AGENTS.md`): adapt rather than fork.
+**pinned by `rev`** (`5740507f6f6a908740f3d2f03ee45a0842894d33`, targeting
+Blood `0.0.30`) and locked in `package.lock`; `build.sh` vendors the runtime JS
+from the same rev. `motion` locks to Blood tag `v0.0.30`. Pinning is deliberate
+(dev HEAD churns fast). Upstream is authoritative (see `../AGENTS.md`): adapt
+rather than fork. The machine default may differ, so set
+`BLOOD_TOOLCHAIN=0.0.30` explicitly for reproducible checks.
 
 ## Build, run, dev, test
 
 - **Build**: `./build.sh` — stages `../server/expert.blood`, regenerates
-  `host/palette.css` via `tools/palette.py`, vendors the pinned runtime JS into
-  `.vendor/` (gitignored), builds `dist/starter.wasm` (wasm32, `--opt z
+  `host/palette.css` via `tools/palette.py`, clones the pinned rev into
+  `.vendor/` (gitignored), copies `blood-boot.min.js`, `blood-net.min.js`, and
+  `blood-tap.min.js` into `dist/`, builds `dist/starter.wasm` (wasm32, `--opt z
   --lto full`; needs wasi-sdk's wasm-ld on `PATH` when `WASI_SDK` is set), and
   assembles `dist/` (cleaned first).
 - **Run**: `blood run` in `../server/` serves `dist/` at `/static/` on
-  http://localhost:8080. State persists via the server API — **v4 has no
-  storage/clipboard commands** — through fetch subscriptions
-  (`listen`/`Subs.response`), only via the **active project's** endpoints
-  (`GET/PUT /projects/{id}/state`; legacy `/state` unused). Selection is
-  session-local: the sidebar selector auto-selects the first project on
-  mount. Switching clears project-scoped
+  http://localhost:8080. State persists via the server API by design through
+  fetch subscriptions (`listen`/`Subs.response`), only via the **active
+  project's** endpoints (`GET/PUT /projects/{id}/state`; legacy `/state`
+  unused). The pinned package ships opt-in IndexedDB, clipboard, and file
+  commands; Scarlet persistence does not use them. The current build omits the
+  lazy `blood-host.min.js` chunk. `on_mount` fetches
+  `/projects`; auto-selection then loads scoped state through `switch_project`
+  and `listen`. Selection is session-local; switching clears project-scoped
   client state (facts, rules, wizard transients, assistant drafts/history,
   undo/redo, import buffers, toasts); `wizard_total_slots` (session-wide
   preference) is kept. Stale replies are rejected by **generation identity**
   (`project_gen` per switch, `*_req_gen` on replies); save replies route
   through the `save_flights` registry (see Save model).
-- **Save model**: saves are **serialized per endpoint across generations** —
-  the `save_flights` registry tracks in-flight PUTs per project through
-  switches, so `queue_state_save` issues a PUT only when none is in flight for
-  that endpoint; mutations during flight set `state_dirty` and
-  `handle_state_saved` issues the follow-up PUT with the newest snapshot on
-  reply (within one project an older snapshot cannot land after a newer one;
-  no ordering across endpoints). A **load gate** blocks saves built from
-  unloaded state: while the load is unresolved — `state_status`
-  "loading"/"conflict" or a **failed load** ("offline", "HTTP <code>",
-  "error": offline, HTTP error, parse/decode error, timeout) — snapshot-backed
-  mutations, direct and reply-driven (fixture/wizard/chat/batch replies), are
-  rejected with reload feedback and PUTs deferred until a successful reload
-  (sidebar **Retry load** → `RetryStateLoad`, or switch away and back);
-  `handle_state_loaded` never applies a snapshot over dirty or in-flight newer
-  local state, dropping it visibly ("conflict"). A switch-back GET defers
-  behind an older in-flight PUT to the same project. Switching with unsaved
-  changes (dirty, in-flight, `save_failed`) asks first; with **no active
-  project** mutations stay dirty ("not saved" notice) and later selection asks
-  before clearing them. A failed save sets `save_failed`, renders a persistent
-  sidebar notice, and blocks silent switches. Residual limitation: a
-  never-replying request keeps its `save_flights` entry (no timeout/abort
-  cleanup), deferring later saves and switch-back loads to that endpoint.
+- **Save model**: `save_flights` serializes PUTs **per endpoint across
+  generations**, including switch-back GETs behind an older PUT; mutations
+  during flight set `state_dirty`, and the reply sends the newest snapshot (no
+  ordering across endpoints). Unresolved loads (`loading`, `conflict`, or
+  failed `offline`/`HTTP <code>`/`error`, including parse/decode errors and
+  timeouts) gate direct and reply-driven snapshot-backed mutations and defer
+  PUTs; **Retry load** (`RetryStateLoad`) or switch away/back recovers. Loaded
+  snapshots never overwrite dirty or in-flight newer state; they become a
+  visible `conflict`. Dirty/in-flight/failed-save switches ask first;
+  no-active-project mutations stay local and dirty. Failed saves show a
+  persistent notice and block silent switches. Residual: never-replying
+  requests retain registry entries and defer later saves/loads to that endpoint
+  (fail-closed, session-bounded). Full acceptance map:
+  `../specs/baseline/current-system.md`.
 - **Dev with live reload**: `./dev.sh` — serves `dist/` on :8081 via
   `tools/serve.mjs`, rebuilds on change, browsers auto-reload.
 - **Tests**: `blood test` — v4 `web.TestApp` harness (`TestApp.new(app(), ())`,
@@ -99,15 +96,17 @@ pinning is deliberate (dev HEAD churns fast). Upstream is authoritative (see
   engine entry APIs used by other packages (`forward_chain_traced`,
   `prove_goal`, `golden_fixture`, `golden_fixture_retracted`) via `--entry` —
   the verification baseline, not a suppression. Bare `blood lint --dead` still
-  reports seven web-local shared-engine definitions; changing that needs
-  production callers, not removals or broad allow rules.
+  reports web-local shared-engine definitions; changing that needs production
+  callers, not removals or broad allow rules.
 - The `bw_call` export in `starter.blood` is the island host contract
   (`web.host.dispatch(app(), …)`); the host page is `host/index.html`
   (`data-bw-*` attributes plus `blood-tap.min.js`/`blood-boot.min.js`).
-- **Language notes (Blood 0.0.28)** — see `../AGENTS.md` Conventions; web:
-  views don't keep buffers alive (`.to_owned()`/`.to_vec()`), fallible std ops
-  raise (`??`/`try`/`catch`; `reply.json<T>()`), `mut`/`move` required at call
-  sites, `let mut` removed, quotes inside `${…}` unescaped.
+- **Language notes (Blood 0.0.30)** — use the installed toolchain's
+  `share/skill/SKILL.md` plus live `blood guide`/`blood map` queries. Views need
+  `.to_owned()`/`.to_vec()`; fallible calls need `??`/`try`/`catch` (prefer
+  `reply.json<T>()`); `mut`/`move` are required at call sites; `let mut` is
+  removed; quotes inside `${…}` are unescaped. Requirements workflow:
+  `../specs/README.md`.
 
 ## Theming and palette
 
@@ -118,6 +117,6 @@ pinning is deliberate (dev HEAD churns fast). Upstream is authoritative (see
   (hue 25), triadic semantic hues, and warm neutrals (hue 70) — graph fills
   `--graph-fact/derived/derivable/unknown` plus `-text` vars. Edit
   `BASE_HUE`/`TOKENS` and rebuild; never edit `host/palette.css` by hand.
-- **Rule graph**: the v4 runtime has no SVG-namespace element op, so
-  `draw.blood` builds the graph as trusted SVG markup injected with
-  `v.html(web.Html.trusted(…))`.
+- **Rule graph**: `draw.blood` currently injects trusted SVG markup with
+  `v.html(web.Html.trusted(…))`. The pinned runtime also includes SVG namespace
+  handling; migrating the renderer is separate work with its own tests.

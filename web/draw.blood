@@ -425,9 +425,8 @@ priv fn draw_rules(s: State, mut v: web.View<Msg>) {
         }
     }
 
-    // Rule graph: built as trusted SVG markup and injected via v.html — the
-    // v4 runtime has no SVG-namespace element op, but the HTML parser creates
-    // proper SVG elements from innerHTML (verified in the browser).
+    // Rule graph: the current renderer injects trusted SVG markup via v.html;
+    // the HTML parser creates proper SVG elements from innerHTML.
     if s.rules.len() > 0u64 || s.facts.len() > 0u64 {
         v.h2(class: "section-title") { v => v.text("Rule graph") }
         v.html(web.Html.trusted(graph_svg(s)))
@@ -596,7 +595,7 @@ priv fn draw_settings(s: State, mut v: web.View<Msg>) {
     v.h2(class: "section-title") { v => v.text("Data") }
     v.div(class: "card") { v =>
         v.div(class: "actions") { v =>
-            // Export: declarative copy tap (v4 has no clipboard command).
+            // Export: declarative copy tap; no imperative clipboard call.
             v.el("button", web.Attrs { class: "btn secondary" }) { v =>
                 v.tap(.Copy { text: export_json.clone(), done: "Copied" })
                 v.text("Export (copy JSON)")
@@ -704,7 +703,7 @@ priv fn atom_index(atoms: Vec<str>, atom: str) -> u64 {
     0u64
 }
 
-/// Build the rule graph as trusted SVG markup (v4 has no SVG element op).
+/// Build the rule graph as trusted SVG markup.
 /// Provenance colors: asserted = blue, derived = green, derivable = amber,
 /// unknown = gray; node radius grows so long atom names fit.
 priv fn graph_svg(s: State) -> str {

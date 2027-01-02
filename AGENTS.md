@@ -2,46 +2,36 @@
 
 Scarlet: a propositional expert system with forward and backward chaining,
 a plain-language rule builder, a guided interview wizard, an LLM assistant,
-and a themed blood-web v4 web app. State persists to SQLite via the server
-API (`/state`, `/projects`); the v4 runtime has no storage commands.
+and a themed blood-web v4 web app. State persists to SQLite through the
+project-scoped server API by design; Scarlet does not use the runtime's opt-in
+storage commands.
 
 ## Folder layout
 
 | Folder | What it is | Details |
 |---|---|---|
-| `server/` | Blood package: HTTP+SQLite JSON API (`main.blood` + topic modules) + pure rule engine (`expert.blood`, namespace `app.expert`) | `server/AGENTS.md` |
-| `web/` | Current web UI: blood-web island (declarative DOM, selectable text) | `web/AGENTS.md` |
+| `server/` | HTTP+SQLite API, pure rule engine (`app.expert`), deterministic scenarios (`app.scenarios`) | `server/AGENTS.md` |
+| `web/` | Current blood-web v4 island (declarative DOM, selectable text) | `web/AGENTS.md` |
 | `native/` | Legacy pkg/ui Wasm app (native desktop option) | `native/AGENTS.md` |
-| `update.sh` | Upgrades everything: Blood compiler + all package deps + verify | — |
+| `specs/` | Requirements baseline and feature template | `specs/README.md` |
+| `update.sh` | Upgrade compiler and server/web deps, then verify | — |
 
-Blood package and namespace names (`app`, `app.expert`, `starter`) are
-independent of folder names and intentionally unchanged.
+Package and namespace names (`app`, `app.expert`, `app.scenarios`, `starter`)
+are independent of folder names and intentionally unchanged.
 
 ## Skills — consult before writing Blood code
 
-- **blood**: the Blood language skill, shipped with the compiler repo
-  (`anomalyco/blood`, `skills/blood/SKILL.md`) — syntax table, stdlib
-  signatures, pitfalls, CLI reference. Offline: `blood guide`,
+- **blood**: compiler-repo skill (`anomalyco/blood`, `skills/blood/SKILL.md`)
+  for syntax, stdlib, pitfalls, and CLI. Offline: `blood guide`,
   `blood guide std`, `blood guide list`.
-- **blood-web**: user-level Vibe skill — v4 island anatomy
-  (`App`/`State`/`Msg`/`on`/`listen`/`draw` + `bw_call`), `web.View` API,
-  wasm build + `data-bw-*` hosting, `TestApp` browserless tests. Upstream:
-  `github.com/anomalyco/blood-web` (`dev`). The dep is rev-pinned in
-  `web/package.blood`.
+- **blood-web**: user-level Vibe skill for v4 islands (`App`/`State`/`Msg`/
+  `on`/`listen`/`draw` + `bw_call`), `web.View`, wasm builds, `data-bw-*`
+  hosting, and `TestApp`. Upstream: `github.com/anomalyco/blood-web` (`dev`),
+  rev-pinned in `web/package.blood`.
 
-## Always search Blood docs and skills before solving a problem
-
-Before implementing any feature or fix, proactively check:
-
-1. **`blood guide <topic>`** — language features, stdlib signatures, patterns
-   (`blood guide list` shows all topics)
-2. **`blood map '<pattern>' --docs`** — APIs and signatures
-   (e.g. `blood map 'http.Client' --docs`); `blood show --docs SYM` for one
-   definition
-3. **`blood pkg search <keyword>`** — relevant first-party packages
-4. **The blood skill** — syntax/pitfalls/CLI reference
-5. **Blood repo examples** — `references/`, `examples/`, `pkg/ui/examples/`
-   in the compiler repo checkout
+Before implementing, check `blood guide <topic>`, `blood map '<pattern>'
+--docs`, `blood show --docs SYM`, `blood pkg search <keyword>`, the blood
+skill, and compiler-repo `references/` and `examples/`.
 
 ## Methodology (optional)
 
@@ -52,17 +42,13 @@ ux-heuristics; docs → technical-documentation; browser → playwright-cli
 
 ## Choose the best UX option given constraints
 
-When implementing features, always evaluate the best UX approach considering:
-
-1. **Platform constraints** — WASM islands have `caps: []` (no direct network
-   calls); worker threads can't access non-shareable extern services; `Msg`
-   must be `Copy`.
-2. **User experience** — prefer immediate feedback (client-side computation)
-   over async round-trips when the async path is complex or unreliable.
-3. **Complexity vs. benefit** — if the "correct" approach requires significant
-   infrastructure, consider a simpler alternative that works today.
-4. **Progressive enhancement** — start with what works, document what's needed
-   to upgrade, and let the user decide when to invest in the complex path.
+1. **Platform:** islands have `caps: []`; workers cannot access non-shareable
+   extern services. Current island messages carry payloads; do not assume
+   `Msg` must be `Copy`. Check the pinned blood-web guide when changing them.
+2. **Feedback:** prefer client-side computation over complex async round-trips.
+3. **Complexity:** use a simpler working approach when the correct one needs
+   significant infrastructure.
+4. **Enhancement:** start with what works and document the upgrade path.
 
 Examples: client-side rule parsing over server AI generation; stub endpoints
 with clear errors over silent failures; in-memory island state over server
@@ -71,97 +57,96 @@ persistence.
 ## Quick commands
 
 ```sh
-# API server + engine (also serves the web UI on :8080)
-cd server && blood run
-
-# Web island development with live reload (:8081)
-cd web && ./dev.sh
-
-# Build the web island (then serve dist/ with any static server)
-cd web && ./build.sh
-
-# Tests (stage the generated engine before direct web checks on a clean checkout)
-cd server && blood test            # API tests; engine: blood test expert.blood
+(cd server && blood run)               # API + web UI on :8080
+(cd web && ./dev.sh)                   # live reload on :8081
+(cd web && ./build.sh)                 # build dist/
+(cd server && blood test)              # API + engine + scenario tests
 cp server/expert.blood web/expert.blood
-cd web && blood test               # island reducer + view-render tests
-
-# Upgrade all dependencies (compiler + packages + verify)
-./update.sh
+(cd web && blood test)                 # island tests
+./update.sh                            # compiler + server/web deps + verify
 ```
 
-`web/build.sh` already stages the engine; the explicit copy is only needed
-before direct web checks/tests on a clean checkout.
+`web/build.sh` stages the engine; the explicit copy is for clean-checkout
+direct checks. `update.sh` can change the machine-wide default toolchain and
+does not upgrade legacy native. Set `BLOOD_TOOLCHAIN` explicitly for
+reproducible work (current lockfiles target `0.0.30`).
 
 ## Testing loop — required for every change
-
-Every code change must pass the full Blood verification loop before committing:
 
 | Step | Command |
 |---|---|
 | **Type check** | `blood check` |
-| **Unit + property tests** | `blood test` (property tests via the `verify` dep) |
+| **Unit + property tests** | `blood test` (property tests via `verify`) |
 | **Lint** | `blood lint` |
 | **Dead code** | `blood lint --dead` |
 | **Build** | `blood build --opt z` (web: `./build.sh`) |
 
+Use `BLOOD_NO_VERDICT_CACHE=1` for fresh evidence. Browser fixtures and
+artifacts stay outside the checkout, with Playwright supplied externally.
+
 ### Property testing with `verify`
 
-Add `verify` as a test dependency in `package.blood`
-(`test_deps: [Dep { name: "verify", source: .Blood }]`) and write
-`verify.property(...)` tests. See `server/expert_tests.blood` for the full
-suite (idempotence, monotonicity, chaining soundness, golden fixture).
+Add `verify` to `test_deps` in `package.blood` and write `verify.property(...)`
+tests. See `server/expert_tests.blood` and `server/scenario_tests.blood` for
+idempotence, monotonicity, chaining soundness, scenarios, and golden fixtures.
 
 ### Mocking HTTP clients
 
-Use `http.Client.Stub(...)` inside a test's `provide { ... }` block — see the
-loopback tests in `server/projects_tests.blood`, `server/state_tests.blood`,
-and `server/static_tests.blood`.
+Use `http.Client.Stub(...)` inside a test's `provide { ... }` block; see
+`server/projects_tests.blood`, `server/state_tests.blood`, and
+`server/static_tests.blood`.
+
+## Requirements and change deltas
+
+Start with `specs/README.md`. Use `specs/baseline/current-system.md` for
+implemented behavior and `specs/templates/feature-requirements.md` for new
+work. Active deltas may live in `specs/changes/<change-id>/README.md`.
+Integrated delta files are removed; git is the completed-change history.
 
 ## Conventions
 
-- **Upstream is authoritative.** Anomaly-org changes (blood compiler,
-  blood-web, first-party packages) define the intended direction: adapt
-  Scarlet to upstream rather than forking to preserve old APIs. Dependency
-  pins (e.g. the blood-web `rev` pin in `web/package.blood`) are temporary
-  compatibility holds, not a permanent fork. Follow upstream migration guides
-  (the toolchain's `share/migrations/UPGRADE.md`) as source of truth; fork +
-  PR upstream only for genuine defects found in real usage.
-- **Doc freshness.** Query live symbols/docs via `blood map` / `blood show`
-  instead of copying inventories into markdown; keep `AGENTS.md` files
-  ≤ 8 KiB with zero `file:line` refs or broken paths (upstream blood repo rule).
-- **Test placement and file size.** Tests live in sibling `*_tests.blood`
-  files, never inline in implementation files; keep every `.blood` file
-  ≤ 800 lines (blood-web CI invariant) — split by topic as files grow.
-- The rule engine (`server/expert.blood`) is pure (no effects) and shared:
-  `web/build.sh` and `native/build.sh` stage a fresh copy at build time;
-  the single source of truth stays in `server/`.
-- State persists to SQLite via the server API (`GET/PUT /state`, `/projects`
-  CRUD); v4 has no storage/clipboard commands, so the island loads on mount
-  via `on_mount` fetches and saves after mutations. Export uses `Tap.Copy`.
-- The golden fixture (`app.expert.golden_fixture()`) is the acceptance test
-  reference (umbrella domain, 3 rules; forward + backward chaining, retraction).
-  Load via button or `GET /fixture/golden`.
-- The palette is scarlet-themed (OKLCH hue 25). Re-theme via
-  `web/tools/palette.py` — never edit `host/palette.css` by hand.
-- Generated files (never edit by hand): `web/expert.blood` (staged engine
-  copy), `web/host/palette.css`, all `dist/` output.
-- Machine-local paths (Blood repo checkout, wasi-sdk) come from `.env`
-  (gitignored; copy `.env.example`) — never commit local absolute paths.
-- Keep test artifacts out of the project: run playwright-cli from `/tmp`
-  (screenshots go to `/tmp/blood-ui-test`).
-- Native builds and tests need a clean `PATH` (wasi-sdk first breaks native
-  linking); `web/build.sh` sets the wasm toolchain itself.
-- **Blood 0.0.28 language notes** (condensed; full list in the toolchain's
-  `share/skill/SKILL.md`, matching upstream `origin/dev`):
-  - Views do not keep buffers alive: own `view T` via `.to_owned()`, slices
-    via `.to_vec()`; hoist interpolated strings into locals before `view str`
-    fields.
-  - Fallible std ops raise (`Vec.pop/remove/get`, `std.json.decode`): handle
-    with `?? fallback` or `try { expr? } catch { … }`; prefer `reply.json<T>()`
-    for fetch replies.
-  - `mut`/`move` params require `mut`/`move` at call sites; `let mut` was
-    removed — locals are mutable until borrowed.
-  - Stored closures (`fn(..)`) can't capture; one statement per line; no
-    trailing `;`.
-  - Finish gate: `blood check` + `blood lint` (+ `blood build` for binaries);
-    `blood test` exits 2 on 0 matches.
+- **Upstream is authoritative.** Adapt Scarlet to anomaly-org compiler,
+  blood-web, and package changes rather than forking old APIs. Rev pins are
+  temporary compatibility holds. Follow the toolchain's
+  `share/migrations/UPGRADE.md`; fork + PR upstream only for genuine defects.
+- **Doc freshness.** Query live symbols with `blood map` / `blood show` instead
+  of copying inventories. Keep `AGENTS.md` files ≤ 8 KiB with zero `file:line`
+  refs or broken paths.
+- **Tests and size.** Tests live in sibling `*_tests.blood` files, never inline;
+  keep every `.blood` file ≤ 800 lines and split by topic as files grow.
+- **Pure shared engine:** `server/expert.blood` and `server/scenarios.blood`
+  have no effects. `web/build.sh` and `native/build.sh` stage fresh copies of
+  `expert.blood`; scenarios remain a server-side library. `server/` is the
+  single source of truth.
+- **Persistence:** use `GET/PUT /projects/{id}/state` and `/projects` CRUD.
+  The legacy `GET/PUT /state` routes alias only the Default Project and are
+  unused by the island. `on_mount` fetches `/projects`; auto-selection then loads the active
+  snapshot through `switch_project` and `listen`. Save ordering, dirty tracking,
+  failed-load gating, and retry are specified in `specs/baseline/current-system.md`.
+- **Golden fixture:** `app.expert.golden_fixture()` is the umbrella acceptance
+  reference (2 facts, 3 rules; forward/backward chaining and closed-world
+  negation). `golden_fixture_retracted()` supplies the dry scenario. Load via
+  **Load demo** or `GET /fixture/golden`.
+- **Palette and generated files:** re-theme with `web/tools/palette.py`; never
+  hand-edit `web/expert.blood`, `web/host/palette.css`, or `dist/` output.
+- **Local paths and artifacts:** machine-local Blood/wasi-sdk paths come from
+  gitignored `.env` (copy `.env.example`); never commit absolute local paths or
+  test artifacts. Run playwright-cli from `/tmp` (screenshots in
+  `/tmp/blood-ui-test`).
+- **Native:** native builds/tests need a clean `PATH` (wasi-sdk first breaks
+  native linking); `web/build.sh` sets its own wasm toolchain. `update.sh` does
+  not upgrade this legacy path.
+- **Blood 0.0.30 notes:** use the installed toolchain's `share/skill/SKILL.md`
+  and live `blood guide` / `blood map` queries instead of versioned copies here.
+  Views need `.to_owned()` / `.to_vec()`; fallible calls need `?`/`??`/`try`/
+  `catch`; `mut`/`move` are required at call sites; `let mut` is removed;
+  stored closures cannot capture; use one statement per line with no trailing
+  `;`; `blood test` exits 2 on 0 matches. Finish with `blood check` +
+  `blood lint` (+ `blood build` for binaries).
+
+## Public documentation boundary
+
+Keep private commercial-wrapper repository names, offerings, plans, and
+customer information out of this public project and its docs. Handoffs are decision inputs, not
+authorization to implement. Public changes and external actions require the
+repo owner's approval.

@@ -1,6 +1,6 @@
 /// Reducer (blood-web v4): on(s, msg, cmds) — no Event param, no bool return.
 /// Async replies arrive as ordinary messages via listen() subscriptions.
-/// Persistence goes through the server API (v4 has no storage commands):
+/// Persistence goes through the server API by design:
 /// projects via /projects, ruleset+wizard state via GET/PUT
 /// /projects/{id}/state for the active project (slice 4; selection helpers and
 /// the state load/save handlers live in project_state.blood), assistant and

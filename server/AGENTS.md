@@ -3,7 +3,8 @@
 HTTP+SQLite JSON API (`main.blood` + topic modules, namespace `app`) and the pure
 propositional rule engine (`expert.blood`, namespace `app.expert`). Project overview
 and quick commands: `../AGENTS.md`. Web UI: `../web/AGENTS.md`. Legacy pkg/ui:
-`../native/AGENTS.md`.
+`../native/AGENTS.md`. Requirements and acceptance baseline:
+`../specs/README.md` and `../specs/baseline/current-system.md`.
 
 This is a Blood package (`package.blood` + `.blood` files).
 
@@ -17,7 +18,10 @@ This is a Blood package (`package.blood` + `.blood` files).
 - Run `blood check` and `blood test` after edits; finish with `blood lint`,
   `blood lint --dead`, and `blood build --opt z`.
 - Before writing reusable helpers: `blood pkg search <kw>` and `blood map --sig 'std.*<kw>*'`.
-- Upgrade everything (compiler + all package deps + verify): `../update.sh` (project root; `./update.sh` from there).
+- Upgrade compiler + server/web dependencies + verify: `../update.sh` (project
+  root; `./update.sh` from there). It can change the machine-wide default
+  toolchain and does not upgrade legacy native; set `BLOOD_TOOLCHAIN=0.0.30`
+  explicitly for reproducible checks.
 
 ## API server
 
@@ -29,6 +33,7 @@ This is a Blood package (`package.blood` + `.blood` files).
 | `projects.blood` | SQLite project CRUD and transactional dependent-state cleanup |
 | `state.blood` | `StateSnapshot` and project-scoped persistence |
 | `project_state.blood` | Schema startup, default-project metadata, and legacy migration |
+| `scenarios.blood` | Deterministic scenario expectations, traces, findings, and pass results |
 | `ai.blood` | Mistral wire types and rule, intent, chat, and wizard handlers |
 
 - Routes: `/` → 303 redirect to `/static/index.html`; `/static/{file}` serves
@@ -45,8 +50,8 @@ This is a Blood package (`package.blood` + `.blood` files).
   is stored in `app_metadata(key, value)` under `default_project_id`, not inferred
   from its mutable name. Startup transactionally creates the default and copies
   legacy `app_state(id = 1)` with conflict-ignore semantics, so retries never
-  overwrite newer project state. The island loads on mount and saves after every
-  mutation.
+  overwrite newer project state. The island fetches `/projects` on mount;
+  auto-selection then loads scoped state through `switch_project` and `listen`.
 - `/wizard` POST — guided interview turn. Accepts facts, rules, history, answer;
   runs forward chaining with trace; returns next question via Mistral.
 - `/chat` POST — conversational assistant. Two-step lifecycle: step 1 is
@@ -55,16 +60,19 @@ This is a Blood package (`package.blood` + `.blood` files).
 - `/intent/parse` POST — NLU classification with optional custom intent schema.
 - `/rules/generate` POST — single rule generation from natural language.
 - `/fixture/golden` GET — returns the golden acceptance test fixture.
+- Scenario API is library-only through `app.scenarios`; there is no HTTP route.
 - `ProjectError` enum implements `http.Status` (NotFound→404, Storage→500).
-- Logging: `std.Log` + `log.Stderr` (stdout, text format, debug level).
+- Logging configuration includes both `std.Log.Null` and `log.Stderr`; do not
+  assume a specific effective provider without checking startup.
   The Mistral API key is read once at startup (main thread) and passed to the
   layer as a parameter — `std.sys.Env` is not shareable in worker threads.
-- Mistral calls use `ClientTimeout.streaming()` (120s headers) and
-  `max_tokens: 4096`.
+- Mistral calls use `ClientTimeout.streaming()` and `max_tokens: 4096`.
+  `MISTRAL_API_KEY` is optional; an empty key returns exactly
+  `MISTRAL_API_KEY not set`.
 - Run: `blood run` → http://localhost:8080 (UI + API on one URL).
-- Tests: sibling topic files `projects_tests.blood`, `project_state_tests.blood`,
-  `static_tests.blood`, `state_tests.blood`, and `ai_tests.blood`; run all API and
-  engine tests with `blood test`.
+- Tests: sibling topic files cover projects, project state, static files, legacy
+  state, AI simulations, the engine, and scenarios; `blood test` runs 39 tests.
+  `ai_tests.blood` contains engine simulations, not live Mistral handler tests.
 
 ## Rule engine (`expert.blood`)
 
@@ -76,11 +84,16 @@ This is a Blood package (`package.blood` + `.blood` files).
   (returns `Vec<ProofStep>` with depth-annotated proof path).
 - Validation: `validate_rules` detects circular dependencies, unreachable
   conclusions, and duplicate rules. Returns `Vec<ValidationWarning>`.
-- Golden fixture: `golden_fixture()` (raining scenario) and
-  `golden_fixture_retracted()` (dry scenario) for acceptance testing.
-- Tests: `expert_tests.blood` — unit tests, property tests (`verify` package,
-  200 trials each), golden fixture acceptance tests (forward, backward,
-  retraction), and validation tests. Run with `blood test expert.blood`.
+- Golden fixture: `golden_fixture()` — umbrella domain, 2 facts and 3 rules;
+  `golden_fixture_retracted()` keeps only `going_outside` for the dry variant.
+  There is no general retract API; non-monotonic behavior uses this fixture and
+  closed-world negation.
+- Tests: `expert_tests.blood` — unit, property (`verify`, 200 trials each),
+  golden fixture acceptance (forward, backward, retracted variant), and
+  validation; run with `blood test expert.blood`.
+- Deterministic scenarios: `scenarios.blood` (`app.scenarios`) checks exact
+  derived sets, goals, findings, traces, and input immutability;
+  `scenario_tests.blood` covers the library-only API.
 - The Rules screens in both Wasm UIs let non-technical users build rules in
   plain language; they use this engine. `../web/build.sh` and
   `../native/build.sh` stage a fresh copy of `expert.blood` at build time
