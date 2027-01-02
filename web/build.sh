@@ -35,7 +35,9 @@ git -C "$VENDOR" checkout --quiet "$WEB_REV"
 
 rm -rf dist
 mkdir -p dist
-python3 tools/palette.py
+# Regenerate palette.css + logo SVGs from the app.brand package (single source
+# of truth). Runs from the repo root; writes web/host/{palette.css,logo.svg,logo-header.svg}.
+(cd "$ROOT" && blood run app.shell.gen.main)
 blood build starter.bw_call -o dist/starter.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
 
 cp host/index.html host/app.css host/palette.css dist/

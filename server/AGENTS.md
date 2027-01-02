@@ -9,11 +9,15 @@ Scenarios: `../scenarios/`. Web UI: `../web/AGENTS.md`. Embedding guide:
 
 ## What lives here
 
-- `main.blood` (namespace `app.shell`) — the only source file. Reads
+- `main.blood` (namespace `app.shell`) — the quickstart root. Reads
   `MISTRAL_API_KEY`, provides `std.sys.Host` + `std.tasks.PoolTasks` +
   `tls.Unaudited` + `http.Client.Live` + `http.DnsLookup` + logging +
   `sql.sqlite.Open("projects.db")`, then calls
   `app.api.serve_api(api_key, 8080, "../web/dist")`.
+- `gen.blood` (namespace `app.shell.gen`) — build-time generator: regenerates
+  `web/host/palette.css` + `web/host/logo*.svg` from the `app.brand` package
+  (`blood run app.shell.gen.main` from the repo root; invoked by
+  `../web/build.sh`).
 - `package.blood` — name `app.shell`, entry `app.shell.main`, deps on
   `app.api` plus the host-layer packages (http, sql, sql.sqlite, log, tls).
 

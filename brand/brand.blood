@@ -1,0 +1,183 @@
+namespace app.brand
+
+// Brand palette single source of truth (port of the retired
+// web/tools/palette.py generator). Pure: caps [], no effects. Consumers
+// rev-pin this package and call render_css() / render_logo_svg() at their
+// build time — see docs/embedding.md. The web build regenerates
+// web/host/palette.css and the logo SVGs from here via app.shell.gen.main.
+pub const BASE_HUE: u64 = 23
+
+// Logo artwork colors (pencil). Kept as hex so generated SVGs carry concrete
+// colors — SVG loaded via <img> does not inherit page CSS variables.
+pub const LOGO_DEEP: str = "#680005"
+pub const LOGO_DARK: str = "#850000"
+pub const LOGO_MAIN: str = "#C20011"
+pub const LOGO_LIGHT: str = "#F08F87"
+pub const LOGO_MID: str = "#D73337"
+
+priv const PATH_TIP: str = "m60.126 0-24.517 18v26.667h24.517z"
+priv const PATH_BODY: str = "m89.331 82.453v69.62h-77.92v-66.62c12.521 0 23.088-16.785 26.396-29.401.359-1.37-4.367-2.726-4.186-4.049.17-1.21.26-2.39.27-3.52v-24.25h27.96v24.1c0 6.94 3.07 15.47 8.05 22.26 2.59 3.54 5.69 6.61 9.14 8.74 1.59.98 3.24 1.76 4.96 2.28 1.729.55 3.509.84 5.33.84z"
+priv const PATH_BASE: str = "m91.132 314.862c-.376 5.786-5.178 10.282-10.977 10.282h-32.288-32.288c-5.798 0-10.601-4.496-10.977-10.282-1.253-19.305-3.854-60.508-4.325-76.966-.624-21.803 0-87.248 0-87.248h47.59 47.59s.624 65.445 0 87.248c-.471 16.458-3.072 57.661-4.325 76.966z"
+priv const PATH_HIGHLIGHT: str = "m84.001 82.333v29.67h-77.59v-29.55c13.88 0 25.36-16.94 27.21-30.45 7.876 0 14.953 4.811 17.851 12.135l2.398 6.061c2.898 7.324 9.975 12.135 17.851 12.135h12.28z"
+priv const PATH_BAND: str = "m95.457 151.53h-95.18v-66.637c0-1.649 1.337-2.985 2.985-2.985h89.209c1.649 0 2.985 1.337 2.985 2.985v66.637z"
+
+pub struct Token {
+    pub var: str,
+    pub hue: str,
+    pub light_l: f64,
+    pub light_c: f64,
+    pub dark_l: f64,
+    pub dark_c: f64,
+}
+
+// Format an f64 like Python's `:g` for the values used here: Blood's Display
+// keeps a trailing ".0" on integral floats, `:g` drops it.
+priv fn g(x: f64) -> str {
+    let s = "${x}"
+    if s.ends_with(".0") {
+        return s[0..s.len() - 2].clone()
+    }
+    s
+}
+
+priv fn hue_of(key: str) -> u64 {
+    if key == "primary" { return BASE_HUE }
+    if key == "neutral" { return (BASE_HUE + 45) % 360 }
+    if key == "success" { return (BASE_HUE + 120) % 360 }
+    if key == "info" { return (BASE_HUE + 240) % 360 }
+    if key == "danger" { return (BASE_HUE + 350) % 360 }
+    if key == "warning" { return (BASE_HUE + 40) % 360 }
+    BASE_HUE
+}
+
+priv fn oklch(l: f64, c: f64, hue: u64, alpha: Option<f64>) -> str {
+    match alpha {
+        .Some(a) => "oklch(${g(l)} ${g(c)} ${hue} / ${g(a)})",
+        .None => "oklch(${g(l)} ${g(c)} ${hue})",
+    }
+}
+
+// The token table: CSS variable name, hue key, light (L, C), dark (L, C).
+pub fn tokens() -> Vec<Token> {
+    [
+        Token { var: "bg", hue: "neutral", light_l: 0.97f64, light_c: 0.008f64, dark_l: 0.20f64, dark_c: 0.010f64 },
+        Token { var: "surface", hue: "neutral", light_l: 1.00f64, light_c: 0.000f64, dark_l: 0.26f64, dark_c: 0.010f64 },
+        Token { var: "text", hue: "neutral", light_l: 0.25f64, light_c: 0.015f64, dark_l: 0.95f64, dark_c: 0.006f64 },
+        Token { var: "muted", hue: "neutral", light_l: 0.55f64, light_c: 0.015f64, dark_l: 0.72f64, dark_c: 0.010f64 },
+        Token { var: "border", hue: "neutral", light_l: 0.90f64, light_c: 0.010f64, dark_l: 0.36f64, dark_c: 0.012f64 },
+        Token { var: "row-border", hue: "neutral", light_l: 0.92f64, light_c: 0.008f64, dark_l: 0.30f64, dark_c: 0.010f64 },
+        Token { var: "hover", hue: "neutral", light_l: 0.95f64, light_c: 0.008f64, dark_l: 0.32f64, dark_c: 0.012f64 },
+        Token { var: "accent", hue: "primary", light_l: 0.55f64, light_c: 0.200f64, dark_l: 0.70f64, dark_c: 0.210f64 },
+        Token { var: "accent-hover", hue: "primary", light_l: 0.47f64, light_c: 0.210f64, dark_l: 0.80f64, dark_c: 0.170f64 },
+        Token { var: "on-accent", hue: "primary", light_l: 1.00f64, light_c: 0.000f64, dark_l: 0.22f64, dark_c: 0.060f64 },
+        Token { var: "danger", hue: "danger", light_l: 0.45f64, light_c: 0.200f64, dark_l: 0.65f64, dark_c: 0.180f64 },
+        Token { var: "success", hue: "success", light_l: 0.45f64, light_c: 0.120f64, dark_l: 0.82f64, dark_c: 0.120f64 },
+        Token { var: "warning", hue: "warning", light_l: 0.60f64, light_c: 0.140f64, dark_l: 0.85f64, dark_c: 0.120f64 },
+        Token { var: "info", hue: "info", light_l: 0.55f64, light_c: 0.160f64, dark_l: 0.75f64, dark_c: 0.130f64 },
+        Token { var: "success-tint", hue: "success", light_l: 0.93f64, light_c: 0.040f64, dark_l: 0.30f64, dark_c: 0.040f64 },
+        Token { var: "warning-tint", hue: "warning", light_l: 0.94f64, light_c: 0.050f64, dark_l: 0.32f64, dark_c: 0.050f64 },
+        Token { var: "accent-tint", hue: "primary", light_l: 0.95f64, light_c: 0.030f64, dark_l: 0.32f64, dark_c: 0.050f64 },
+        Token { var: "info-tint", hue: "info", light_l: 0.93f64, light_c: 0.040f64, dark_l: 0.30f64, dark_c: 0.040f64 },
+        Token { var: "header-bg", hue: "primary", light_l: 0.30f64, light_c: 0.100f64, dark_l: 0.18f64, dark_c: 0.070f64 },
+        Token { var: "header-text", hue: "neutral", light_l: 0.98f64, light_c: 0.005f64, dark_l: 0.98f64, dark_c: 0.005f64 },
+        Token { var: "header-meta", hue: "neutral", light_l: 0.80f64, light_c: 0.020f64, dark_l: 0.75f64, dark_c: 0.020f64 },
+        Token { var: "graph-fact", hue: "info", light_l: 0.55f64, light_c: 0.140f64, dark_l: 0.70f64, dark_c: 0.120f64 },
+        Token { var: "graph-derived", hue: "success", light_l: 0.50f64, light_c: 0.140f64, dark_l: 0.75f64, dark_c: 0.130f64 },
+        Token { var: "graph-derivable", hue: "warning", light_l: 0.65f64, light_c: 0.150f64, dark_l: 0.80f64, dark_c: 0.130f64 },
+        Token { var: "graph-unknown", hue: "neutral", light_l: 0.80f64, light_c: 0.010f64, dark_l: 0.45f64, dark_c: 0.010f64 },
+        Token { var: "graph-edge", hue: "neutral", light_l: 0.55f64, light_c: 0.010f64, dark_l: 0.55f64, dark_c: 0.010f64 },
+        Token { var: "graph-node-stroke", hue: "neutral", light_l: 0.30f64, light_c: 0.015f64, dark_l: 0.15f64, dark_c: 0.010f64 },
+        Token { var: "graph-fact-text", hue: "neutral", light_l: 1.00f64, light_c: 0.000f64, dark_l: 0.20f64, dark_c: 0.015f64 },
+        Token { var: "graph-derived-text", hue: "neutral", light_l: 1.00f64, light_c: 0.000f64, dark_l: 0.20f64, dark_c: 0.015f64 },
+        Token { var: "graph-derivable-text", hue: "neutral", light_l: 0.20f64, light_c: 0.015f64, dark_l: 0.20f64, dark_c: 0.015f64 },
+        Token { var: "graph-unknown-text", hue: "neutral", light_l: 0.20f64, light_c: 0.015f64, dark_l: 0.95f64, dark_c: 0.005f64 },
+    ].to_vec()
+}
+
+priv fn token_lc(var: str, is_light: bool) -> (f64, f64) {
+    let ts = tokens()
+    for t in ts {
+        if t.var == var {
+            if is_light {
+                return (t.light_l, t.light_c)
+            }
+            return (t.dark_l, t.dark_c)
+        }
+    }
+    (0.0f64, 0.0f64)
+}
+
+priv fn block(is_light: bool) -> str {
+    let out = ""
+    let ts = tokens()
+    for t in ts {
+        let pair = if is_light { (t.light_l, t.light_c) } else { (t.dark_l, t.dark_c) }
+        out.push("  --${t.var}: ${oklch(pair.0, pair.1, hue_of(t.hue), .None)};\n")
+    }
+    let accent = token_lc("accent", is_light)
+    let ring = if is_light { 0.18f64 } else { 0.30f64 }
+    out.push("  --accent-ring: ${oklch(accent.0, accent.1, hue_of("primary"), .Some(ring))};\n")
+    if is_light {
+        let text = token_lc("text", true)
+        out.push("  --shadow-sm: 0 1px 2px ${oklch(text.0, text.1, hue_of("neutral"), .Some(0.08f64))}, 0 1px 4px ${oklch(text.0, text.1, hue_of("neutral"), .Some(0.06f64))};\n")
+        out.push("  --shadow-md: 0 6px 20px ${oklch(text.0, text.1, hue_of("neutral"), .Some(0.10f64))};\n")
+    } else {
+        out.push("  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.55), 0 1px 4px oklch(0 0 0 / 0.45);\n")
+        out.push("  --shadow-md: 0 6px 20px oklch(0 0 0 / 0.60);\n")
+    }
+    out
+}
+
+// Full palette.css content: header comment, light block, dark block, and the
+// prefers-color-scheme fallback. Byte-identical to the retired Python
+// generator's output apart from the header comment (verified by diff).
+pub fn render_css() -> str {
+    let out = "/* Generated by app.brand (brand/brand.blood) - do not edit by hand.\n"
+    out.push("   Anchor: warm red (OKLCH hue ${BASE_HUE}), Blood ecosystem crimson family.\n")
+    out.push("   Triadic scheme:\n")
+    out.push("   base ${hue_of("primary")} = primary/red, +120 ${hue_of("success")} = success/green,\n")
+    out.push("   +240 ${hue_of("info")} = info/violet, -10 ${hue_of("danger")} = danger/crimson,\n")
+    out.push("   +40 ${hue_of("warning")} = warning/amber, +45 ${hue_of("neutral")} = warm neutrals.\n")
+    out.push("   Re-theme by editing BASE_HUE or the token table in brand/brand.blood, then rebuilding. */\n\n")
+    out.push(":root {\n  color-scheme: light;\n")
+    out.push(block(true))
+    out.push("}\n\n")
+    out.push(r#":root[data-theme="dark"] {"#)
+    out.push("\n  color-scheme: dark;\n")
+    out.push(block(false))
+    out.push("}\n\n")
+    out.push("@media (prefers-color-scheme: dark) {\n")
+    out.push(r#":root:not([data-theme]) {"#)
+    out.push("\n  color-scheme: dark;\n")
+    out.push(block(false))
+    out.push("}\n}\n")
+    out
+}
+
+// Logo SVG artwork generated from the brand constants. `header` selects the
+// square header variant (rotated, scaled) vs the tall standalone variant.
+// Ends with a trailing newline, matching the committed files.
+pub fn render_logo_svg(header: bool) -> str {
+    let out = ""
+    if header {
+        out.push(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" width="140" height="140">
+  <g transform="translate(70 70) rotate(-145) scale(0.44) translate(-47.867 -162.572)">
+"#)
+        out.push("    <path d=\"${PATH_TIP}\" fill=\"${LOGO_DEEP}\"/>\n")
+        out.push("    <path d=\"${PATH_BODY}\" fill=\"${LOGO_DARK}\"/>\n")
+        out.push("    <path d=\"${PATH_BASE}\" fill=\"${LOGO_MAIN}\"/>\n")
+        out.push("    <path d=\"${PATH_HIGHLIGHT}\" fill=\"${LOGO_LIGHT}\"/>\n")
+        out.push("    <path d=\"${PATH_BAND}\" fill=\"${LOGO_MID}\"/>\n")
+        out.push("  </g>\n</svg>\n")
+    } else {
+        out.push(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 95.734 325.144" width="95.734" height="325.144">
+"#)
+        out.push("  <path d=\"${PATH_TIP}\" fill=\"${LOGO_DEEP}\"/>\n")
+        out.push("  <path d=\"${PATH_BODY}\" fill=\"${LOGO_DARK}\"/>\n")
+        out.push("  <path d=\"${PATH_BASE}\" fill=\"${LOGO_MAIN}\"/>\n")
+        out.push("  <path d=\"${PATH_HIGHLIGHT}\" fill=\"${LOGO_LIGHT}\"/>\n")
+        out.push("  <path d=\"${PATH_BAND}\" fill=\"${LOGO_MID}\"/>\n")
+        out.push("</svg>\n")
+    }
+    out
+}

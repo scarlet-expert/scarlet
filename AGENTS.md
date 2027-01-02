@@ -13,16 +13,16 @@ storage commands.
 | `engine/` | Rule engine package (`app.expert`) | — |
 | `scenarios/` | Scenario package (`app.scenarios`) | — |
 | `api/` | Embeddable application library (`app.api`) | `api/AGENTS.md` |
+| `brand/` | Brand palette package (`app.brand`) | — |
 | `server/` | Thin quickstart shell (`app.shell`) | `server/AGENTS.md` |
 | `web/` | blood-web v4 island | `web/AGENTS.md` |
 | `native/` | Legacy pkg/ui Wasm app | `native/AGENTS.md` |
-| `specs/` | Requirements baseline and feature template | `specs/README.md` |
-| `docs/` | Consumer embedding guide | `docs/embedding.md` |
-| `update.sh` | Upgrade compiler and server/web deps, then verify | — |
+| `specs/` | Requirements baseline + template | `specs/README.md` |
+| `update.sh` | Upgrade compiler + deps, then verify | — |
 
 Namespaces match package names (Blood rule for fetched packages): `app.api`,
-`app.expert`, `app.scenarios`, `app.shell`, `starter`. Root `workspace.blood`
-groups `engine` + `scenarios` + `api` + `server`; grants, `package.lock`,
+`app.brand`, `app.expert`, `app.scenarios`, `app.shell`, `starter`. Root
+`workspace.blood` groups `engine` + `scenarios` + `api` + `brand` + `server`; grants, `package.lock`,
 `blood-lint.json` live at the root. `web/`/`native/`: non-member staged-copy
 packages. Embedding: `docs/embedding.md`.
 
@@ -134,8 +134,9 @@ Integrated delta files are removed; git is the completed-change history.
   reference (2 facts, 3 rules; forward/backward chaining and closed-world
   negation). `golden_fixture_retracted()` supplies the dry scenario. Load via
   **Load demo** or `GET /fixture/golden`.
-- **Palette and generated files:** re-theme with `web/tools/palette.py`; never
-  hand-edit `web/expert.blood`, `web/host/palette.css`, or `dist/` output.
+- **Palette and generated files:** re-theme in `brand/brand.blood`
+  (`app.brand`); never hand-edit `web/expert.blood`, `web/host/palette.css`,
+  `web/host/logo*.svg`, or `dist/` output.
 - **Local paths and artifacts:** machine-local Blood/wasi-sdk paths come from
   gitignored `.env` (copy `.env.example`); never commit absolute local paths or
   test artifacts. Run playwright-cli from `/tmp` (screenshots in

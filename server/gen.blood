@@ -1,0 +1,12 @@
+namespace app.shell.gen
+
+/// Build-time generator: regenerates the web host's palette.css and logo SVGs
+/// from the app.brand package (single source of truth). Run from the repo
+/// root: `blood run app.shell.gen.main`. Invoked by web/build.sh; never edit
+/// the generated files by hand.
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.write_text("web/host/palette.css", app.brand.render_css())?
+    std.sys.write_text("web/host/logo.svg", app.brand.render_logo_svg(false))?
+    std.sys.write_text("web/host/logo-header.svg", app.brand.render_logo_svg(true))?
+    std.sys.Stdio.eprintln("generated web/host/palette.css, logo.svg, logo-header.svg from app.brand")
+}

@@ -28,7 +28,8 @@ rather than fork. The machine default may differ, so set
 ## Build, run, dev, test
 
 - **Build**: `./build.sh` — stages `../engine/expert.blood`, regenerates
-  `host/palette.css` via `tools/palette.py`, clones the pinned rev into
+  `host/palette.css` + `host/logo*.svg` from the `app.brand` package via
+  `blood run app.shell.gen.main` (run from the repo root), clones the pinned rev into
   `.vendor/` (gitignored), copies `blood-boot.min.js`, `blood-net.min.js`, and
   `blood-tap.min.js` into `dist/`, builds `dist/starter.wasm` (wasm32, `--opt z
   --lto full`; needs wasi-sdk's wasm-ld on `PATH` when `WASI_SDK` is set), and
@@ -113,12 +114,12 @@ rather than fork. The machine default may differ, so set
 - **Theming**: `data-theme` on `<html>`, persisted by v4 taps under
   `localStorage["bw:data-theme"]` (`Tap.DocAttr` on the header Light/Dark
   buttons); `host/index.html`'s no-FOUC init script reads it.
-- **Palette**: `tools/palette.py` generates `host/palette.css` from a warm
-  red anchor (hue 23, the Blood ecosystem crimson of blood-lang.org and
-  laravelblood.com), triadic semantic hues, and warm neutrals (hue 68) —
-  graph fills
+- **Palette**: `app.brand` (`../brand/brand.blood`) is the single source of
+  truth — warm red anchor (hue 23, the blood-lang.org/laravelblood.com
+  crimson), triadic semantic hues, warm neutrals (hue 68); graph fills
   `--graph-fact/derived/derivable/unknown` plus `-text` vars. Edit
-  `BASE_HUE`/`TOKENS` and rebuild; never edit `host/palette.css` by hand.
+  `BASE_HUE`/token table there and rebuild; never hand-edit `host/palette.css`
+  or `host/logo*.svg` (logos generated but committed for the README image).
 - **Rule graph**: `draw.blood` currently injects trusted SVG markup with
   `v.html(web.Html.trusted(…))`. The pinned runtime also includes SVG namespace
   handling; migrating the renderer is separate work with its own tests.
