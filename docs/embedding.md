@@ -12,6 +12,12 @@ step below was verified by spike (mock consumer projects in `/tmp`, Blood
 | `app.api` | `api/` | The whole application library: `Projects` HTTP service (17 routes), SQLite persistence, assistant/wizard routes, static UI serving. |
 | `app.brand` | `brand/` | Brand palette: constants + `render_css()` + `render_logo_svg()` for generating themed CSS/SVG. `caps: []`. |
 
+Blood packages are **source** dependencies: your own compiler fetches the
+pinned rev and compiles Rulewell's source directly into your project — there
+are no prebuilt binaries to trust or keep in sync. Direct source staging
+(copying files into your package, the way `web/` stages `engine/expert.blood`)
+also works for the pure packages.
+
 ## 1. Depend on the packages
 
 ```blood
@@ -27,7 +33,6 @@ Deps: [
 ]
 grants: [
     Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-    Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
     Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
 ]
@@ -35,15 +40,20 @@ grants: [
 
 Pin one full commit SHA for all Rulewell packages so the set is consistent.
 `app.api`'s own dep on `app.expert` resolves inside the fetched repo's
-workspace. Then `blood pkg lock`. Notes:
+workspace (verified by spike). Then `blood pkg lock`. Notes:
 
 - `Dep.caps` must cover what the library needs (the full set above is what
   the spikes used); the library declares its own `caps` explicitly — omitted
   caps mean "none when fetched".
 - Root `grants` are required for transitive deps; `blood pkg lock` prints any
-  it demands.
+  it demands. Direct deps take their authority from their `Dep` edge, not a
+  grant — do not add a grant for a package you also dep on directly (e.g. no
+  `http → tls` grant when you dep on `tls` yourself; verified by spike).
 - Pure packages (`app.expert`, `app.scenarios`, `app.brand`) need `caps: []`
   only — no grants.
+- Local testing with `file://` or local-path `.Git` URLs (e.g. a local clone)
+  requires `BLOOD_PKG_ALLOW_LOCAL=1`; real consumers use `https://` URLs and
+  need nothing extra. Only direct root deps may use local URLs otherwise.
 
 ## 2. Wire your root project
 
@@ -117,15 +127,28 @@ a real exchange. Rulewell's own tests use this pattern — copy it.
 
 ## 5. Admin console and brand
 
-- **Admin console**: serve the `web/dist` artifact directory at
-  `static_root` (same origin as the API — the island uses relative fetch
-  URLs). Obtain `dist/` from a GitHub release artifact or by running
-  `web/build.sh` from the pinned rev (needs Blood 0.0.30 + wasi-sdk).
+- **Admin console** (owner decision: build from pinned source, no release
+  artifacts): run `web/build.sh` from the rev-pinned checkout and serve the
+  resulting `web/dist` at `static_root` (same origin as the API — the island
+  uses relative fetch URLs). Setup requirements: Blood toolchain `0.0.30`
+  (`BLOOD_TOOLCHAIN=0.0.30`), wasi-sdk providing `wasm-ld` on `PATH` (or
+  `WASI_SDK` set), and network access for the pinned blood-web vendor clone.
+  There are no prebuilt release artifacts to keep in sync with tags.
 - **Brand**: `app.brand.render_css()` returns the full palette CSS (light,
   dark, and system-fallback blocks); `app.brand.render_logo_svg(header)`
   returns the logo SVG. Generate both at your build time — SVG loaded via
   `<img>` does not inherit page CSS variables, so generate concrete colors
   rather than relying on `var()` inside the file.
+
+## Verified end to end
+
+This recipe was executed against the real packages (rev-pinned fetch from a
+clone of this repo): a foreign consumer root with its own database path,
+port, and static root served the complete application — `/` 303,
+`/static/index.html` 200, `/static/starter.wasm` 200, `/projects` 200,
+`/fixture/golden` 200, `POST /projects` 201 with rows persisting in the
+consumer's own database. Route composition (section 3) was verified the same
+way with a passing socket-free test.
 
 ## Fetch-safety rules (why the packages are shaped this way)
 
