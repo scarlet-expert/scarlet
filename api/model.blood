@@ -9,7 +9,10 @@ pub struct Project {
 }
 
 @derive(std.Json)
-struct Project.Draft {
+/// Draft payload for project create/update. Pub because it appears in the
+/// pub Projects service signature (create/update); JSON wire shape is
+/// {"name","status","due"} — keep field names stable (baseline constraint).
+pub struct Project.Draft {
     name: str,
     status: str,
     due: Option<str>,

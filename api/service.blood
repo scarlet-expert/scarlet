@@ -66,7 +66,11 @@ pub service Projects {
     fn get_golden_fixture() -> app.expert.Knowledge
 }
 
-priv fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+/// Schema startup: creates the tables and the default project, and migrates
+/// any legacy app_state row. Pub so composition roots (guide section 3) can
+/// run it on a fresh database before serving a composed App; needs the
+/// caller's sql.Db layer. serve_api calls this internally as well.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     ensure_project_state_schema()?
 }
 

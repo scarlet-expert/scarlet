@@ -22,6 +22,10 @@ the runnable shell lives in `../server/` and consumers write their own root
   declares `needs { std.sys.Host, http.Client, std.Log, sql.Db,
   std.sys.Stdio }` (never provides Host), wires `Projects.Sql` +
   `Projects.Http.App`, runs schema startup, and serves on `port`.
+- `pub fn ensure_schema()` — schema startup (tables, default project, legacy
+  migration); needs the caller's `sql.Db`. Composition roots must call this
+  on a fresh database before serving a composed App (see
+  `../docs/embedding.md` section 3); `serve_api` calls it internally.
 - Types in `model.blood` / `state.blood` (`Project`, `StateSnapshot`, AI wire
   types, `ProjectError`) are `pub`; persistence and AI functions are `priv`
   (package-internal — the service layer is the public surface).

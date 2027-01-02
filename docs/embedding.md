@@ -115,9 +115,31 @@ layer Root.Impl: Root needs { app.api.Projects } {
 Provide `app.api.Projects.Sql(api_key, static_root)` + `Root.Impl` +
 `Root.Http.App` and serve — your routes and Rulewell's coexist under one
 router (spike test: `/rulewell/...` and `/health` both answered 200).
-Mount paths support parameters. For hand-built routers, every derived
-`{T}.Http.Routes` implements `http.ApiTable` (`register` / `layout` /
-`push_endpoints`) over `http.RouterBuilder` (`push_prefix` / `add_prefixed`).
+
+**Fresh databases need schema startup first.** `Projects.Sql` does not run
+migrations itself; call the pub entry point inside your provide block before
+serving (it needs your `sql.Db` layer):
+
+```blood
+provide {
+    std.sys.Host,
+    sql.sqlite.Open("myapp.db", .{}),
+    app.api.Projects.Sql(api_key, static_root),
+    Root.Impl,
+    Root.Http.App,
+    http.Call.Loopback
+} {
+    app.api.ensure_schema()?   // tables + default project + legacy migration
+    let res = http.call(.Get, "/rulewell/projects")
+    // ...
+}
+```
+
+`serve_api` (section 2) runs `ensure_schema` internally, so thin-shell roots
+don't call it separately. Mount paths support parameters. For hand-built
+routers, every derived `{T}.Http.Routes` implements `http.ApiTable`
+(`register` / `layout` / `push_endpoints`) over `http.RouterBuilder`
+(`push_prefix` / `add_prefixed`).
 
 ## 4. Test without sockets
 
