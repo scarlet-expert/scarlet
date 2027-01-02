@@ -22,7 +22,7 @@ authority for logical consistency or hide reasoning behind generated text.
 
 | Context | Responsibility | Boundary and integration |
 |---|---|---|
-| Core reasoning (`app.expert`) | Pure facts, rules, literals, forward/backward chaining, traces, validation, and golden fixtures. | No effects. Shared as source in `server/expert.blood` and staged into web and native builds. |
+| Core reasoning (`app.expert`) | Pure facts, rules, literals, forward/backward chaining, traces, validation, and golden fixtures. | No effects. Workspace member package in `engine/` (`engine/package.blood`), staged into web and native builds. |
 | Scenario expectations (`app.scenarios`) | Deterministic derived-fact and goal expectations, traces, findings, and pass results. | Library-only; no HTTP route. Calls the pure engine without mutating input. |
 | Projects and state (server) | HTTP JSON API, project CRUD, scoped snapshots, default-project migration, and static files. | SQLite adapter and transactional schema/startup logic in `server/`. |
 | AI adapters (server) | Rule generation, intent parsing, chat, and guided wizard calls. | Mistral is optional and behind `server/ai.blood`; domain code does not depend on a vendor model. |
@@ -174,7 +174,9 @@ stay outside the pure reasoning context.
 
 ## 5. Acceptance and evidence map
 
-- **Server:** 39 tests total: 13 app, 17 engine, and 9 scenario tests. Engine
+- **Engine package:** 17 tests (`app.expert.*`: unit, property, golden,
+  validation). **Server:** 22 tests (13 app, 9 scenario). Workspace-wide
+  `blood test` runs all 39. Engine
   and scenario property tests use the `verify` package with 200 trials each.
 - **Web:** 51 tests total: 25 starter, 8 project-state, 7 persistence, 5 race,
   and 6 failed-load tests. Coverage includes project isolation, stale replies,
@@ -221,8 +223,9 @@ Use the current lockfile toolchain explicitly and force fresh verdicts:
 export BLOOD_TOOLCHAIN=0.0.30
 export BLOOD_NO_VERDICT_CACHE=1
 
+(cd engine && blood check && blood test && blood lint && blood lint --dead)
 (cd server && blood check && blood test && blood lint && blood lint --dead && blood build --opt z)
-cp server/expert.blood web/expert.blood
+cp engine/expert.blood web/expert.blood
 (cd web && blood check && blood test && blood lint && ./tools/lint-dead.sh && ./build.sh && node tools/browser-smoke.cjs && node tools/legend-smoke.cjs && node tools/contrast-smoke.cjs)
 git diff --check
 ```

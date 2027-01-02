@@ -2,8 +2,8 @@
 
 The pkg/ui Wasm app (`projects.blood`, namespace `preview`), kept so the pkg/ui
 path stays viable for future native desktop apps. The current web UI is the
-blood-web island in `../web/`; the API server and rule engine live in
-`../server/`. Project overview and quick commands: `../AGENTS.md`.
+blood-web island in `../web/`; the API server lives in `../server/` and the
+rule engine in `../engine/`. Project overview and quick commands: `../AGENTS.md`.
 
 ## Skills — consult before editing
 
@@ -22,7 +22,7 @@ native path only.
 ## Rebuild
 
 Run `native/build.sh` from the project root (or `./build.sh` here). It stages
-the shared rule engine (`../server/expert.blood`) into the Blood repo's
+the shared rule engine (`../engine/expert.blood`) into the Blood repo's
 ui-preview workspace, builds with the Blood repo's tooling, then rewrites the
 host page (`fill_window.py`) so the surface fills 100% of the browser window
 with no overflow — `data-height="auto"` lets the host size from CSS and track

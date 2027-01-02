@@ -1,12 +1,14 @@
-# Server package — API + rule engine
+# Server package — HTTP+SQLite API
 
-HTTP+SQLite JSON API (`main.blood` + topic modules, namespace `app`) and the pure
-propositional rule engine (`expert.blood`, namespace `app.expert`). Project overview
-and quick commands: `../AGENTS.md`. Web UI: `../web/AGENTS.md`. Legacy pkg/ui:
-`../native/AGENTS.md`. Requirements and acceptance baseline:
+HTTP+SQLite JSON API (`main.blood` + topic modules, namespace `app`). The pure
+propositional rule engine lives in `../engine/` (namespace `app.expert`).
+Project overview and quick commands: `../AGENTS.md`. Web UI: `../web/AGENTS.md`.
+Legacy pkg/ui: `../native/AGENTS.md`. Requirements and acceptance baseline:
 `../specs/README.md` and `../specs/baseline/current-system.md`.
 
-This is a Blood package (`package.blood` + `.blood` files).
+This is a Blood package (`package.blood` + `.blood` files) and a member of the
+root workspace (`../workspace.blood`, members `engine` + `server`); grants,
+`package.lock`, and `blood-lint.json` live at the repo root.
 
 ## Skills — consult before writing Blood code
 
@@ -71,13 +73,15 @@ This is a Blood package (`package.blood` + `.blood` files).
   `MISTRAL_API_KEY not set`.
 - Run: `blood run` → http://localhost:8080 (UI + API on one URL).
 - Tests: sibling topic files cover projects, project state, static files, legacy
-  state, AI simulations, the engine, and scenarios; `blood test` runs 39 tests.
+  state, AI simulations, and scenarios. `blood test` covers the whole workspace
+  (39 tests: 22 server + 17 engine); scope with `-k`, e.g.
+  `blood test -k app.scenarios`.
   `ai_tests.blood` contains engine simulations, not live Mistral handler tests.
 
-## Rule engine (`expert.blood`)
+## Rule engine (`../engine/`)
 
-- `expert.blood` (namespace `app.expert`) — pure propositional rule engine.
-  No effects. Closed-world negation.
+- `../engine/expert.blood` (package `app.expert`, workspace member) — pure
+  propositional rule engine. No effects. Closed-world negation.
 - Forward chaining: `forward_chain` (fixpoint) and `forward_chain_traced`
   (returns `Vec<ChainStep>` for observability).
 - Backward chaining: `prove_goal` (cycle detection) and `prove_goal_traced`
@@ -88,13 +92,13 @@ This is a Blood package (`package.blood` + `.blood` files).
   `golden_fixture_retracted()` keeps only `going_outside` for the dry variant.
   There is no general retract API; non-monotonic behavior uses this fixture and
   closed-world negation.
-- Tests: `expert_tests.blood` — unit, property (`verify`, 200 trials each),
-  golden fixture acceptance (forward, backward, retracted variant), and
-  validation; run with `blood test expert.blood`.
+- Tests: `../engine/expert_tests.blood` — unit, property (`verify`, 200 trials
+  each), golden fixture acceptance (forward, backward, retracted variant), and
+  validation; run with `blood test -k app.expert`.
 - Deterministic scenarios: `scenarios.blood` (`app.scenarios`) checks exact
   derived sets, goals, findings, traces, and input immutability;
   `scenario_tests.blood` covers the library-only API.
 - The Rules screens in both Wasm UIs let non-technical users build rules in
   plain language; they use this engine. `../web/build.sh` and
-  `../native/build.sh` stage a fresh copy of `expert.blood` at build time
-  (single source of truth stays here).
+  `../native/build.sh` stage a fresh copy of `../engine/expert.blood` at build
+  time (single source of truth stays in `../engine/`).

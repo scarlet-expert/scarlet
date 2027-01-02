@@ -73,8 +73,9 @@ Run the full local verification loop after changes:
 ```sh
 export BLOOD_TOOLCHAIN=0.0.30
 export BLOOD_NO_VERDICT_CACHE=1
+(cd engine && blood check && blood test && blood lint && blood lint --dead)
 (cd server && blood check && blood test && blood lint && blood lint --dead && blood build --opt z)
-cp server/expert.blood web/expert.blood
+cp engine/expert.blood web/expert.blood
 (cd web && blood check && blood test && blood lint && ./tools/lint-dead.sh && ./build.sh && node tools/browser-smoke.cjs && node tools/legend-smoke.cjs && node tools/contrast-smoke.cjs)
 git diff --check
 ```

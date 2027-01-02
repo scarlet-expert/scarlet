@@ -27,7 +27,7 @@ rather than fork. The machine default may differ, so set
 
 ## Build, run, dev, test
 
-- **Build**: `./build.sh` — stages `../server/expert.blood`, regenerates
+- **Build**: `./build.sh` — stages `../engine/expert.blood`, regenerates
   `host/palette.css` via `tools/palette.py`, clones the pinned rev into
   `.vendor/` (gitignored), copies `blood-boot.min.js`, `blood-net.min.js`, and
   `blood-tap.min.js` into `dist/`, builds `dist/starter.wasm` (wasm32, `--opt z
@@ -66,7 +66,7 @@ rather than fork. The machine default may differ, so set
 - **Tests**: `blood test` — v4 `web.TestApp` harness (`TestApp.new(app(), ())`,
   `send`, `reply_text`/`reply_json`/`reply_error`, `tick`, `render_html`,
   `fetches`/`pending_fetches`), no browser needed. On a clean checkout,
-  `cp ../server/expert.blood expert.blood` first; `./build.sh` stages it.
+  `cp ../engine/expert.blood expert.blood` first; `./build.sh` stages it.
   `starter_tests.blood`: project CRUD, rules, wizard, assistant, settings.
   `project_state_tests.blood`: selection (isolation, stale-reply rejection,
   unsaved-switch confirmation, import/export scoping, offline/error states,

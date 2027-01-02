@@ -28,7 +28,7 @@ echo "Watching Blood sources and host assets; rebuilding on change."
 # Glob all package sources plus host assets and the shared engine; the staged
 # web/expert.blood copy is excluded (never edit it directly).
 snapshot() {
-    ls ./*.blood ./host/* ./tools/palette.py ../server/expert.blood 2>/dev/null | grep -v '^\./expert\.blood$' | xargs md5 -q 2>/dev/null
+    ls ./*.blood ./host/* ./tools/palette.py ../engine/expert.blood 2>/dev/null | grep -v '^\./expert\.blood$' | xargs md5 -q 2>/dev/null
 }
 
 last=$(snapshot)

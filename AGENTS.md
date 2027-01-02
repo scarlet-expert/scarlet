@@ -10,14 +10,18 @@ storage commands.
 
 | Folder | What it is | Details |
 |---|---|---|
-| `server/` | HTTP+SQLite API, pure rule engine (`app.expert`), deterministic scenarios (`app.scenarios`) | `server/AGENTS.md` |
+| `engine/` | Pure rule engine package (`app.expert`), workspace member | — |
+| `server/` | HTTP+SQLite API, deterministic scenarios (`app.scenarios`) | `server/AGENTS.md` |
 | `web/` | Current blood-web v4 island (declarative DOM, selectable text) | `web/AGENTS.md` |
 | `native/` | Legacy pkg/ui Wasm app (native desktop option) | `native/AGENTS.md` |
 | `specs/` | Requirements baseline and feature template | `specs/README.md` |
 | `update.sh` | Upgrade compiler and server/web deps, then verify | — |
 
 Package and namespace names (`app`, `app.expert`, `app.scenarios`, `starter`)
-are independent of folder names and intentionally unchanged.
+are independent of folder names and intentionally unchanged. The root
+`workspace.blood` groups `engine` + `server`; grants, `package.lock`, and
+`blood-lint.json` live at the repo root. `web/` and `native/` stay non-member
+packages with staged-copy builds.
 
 ## Skills — consult before writing Blood code
 
@@ -61,7 +65,7 @@ persistence.
 (cd web && ./dev.sh)                   # live reload on :8081
 (cd web && ./build.sh)                 # build dist/
 (cd server && blood test)              # API + engine + scenario tests
-cp server/expert.blood web/expert.blood
+cp engine/expert.blood web/expert.blood
 (cd web && blood test)                 # island tests
 ./update.sh                            # compiler + server/web deps + verify
 ```
@@ -87,7 +91,7 @@ artifacts stay outside the checkout, with Playwright supplied externally.
 ### Property testing with `verify`
 
 Add `verify` to `test_deps` in `package.blood` and write `verify.property(...)`
-tests. See `server/expert_tests.blood` and `server/scenario_tests.blood` for
+tests. See `engine/expert_tests.blood` and `server/scenario_tests.blood` for
 idempotence, monotonicity, chaining soundness, scenarios, and golden fixtures.
 
 ### Mocking HTTP clients
@@ -114,10 +118,10 @@ Integrated delta files are removed; git is the completed-change history.
   refs or broken paths.
 - **Tests and size.** Tests live in sibling `*_tests.blood` files, never inline;
   keep every `.blood` file ≤ 800 lines and split by topic as files grow.
-- **Pure shared engine:** `server/expert.blood` and `server/scenarios.blood`
-  have no effects. `web/build.sh` and `native/build.sh` stage fresh copies of
-  `expert.blood`; scenarios remain a server-side library. `server/` is the
-  single source of truth.
+- **Pure shared engine:** `engine/expert.blood` (package `app.expert`) and
+  `server/scenarios.blood` have no effects. `web/build.sh` and `native/build.sh`
+  stage fresh copies of `expert.blood` from `engine/`; scenarios remain a
+  server-side library. `engine/` is the single source of truth for the engine.
 - **Persistence:** use `GET/PUT /projects/{id}/state` and `/projects` CRUD.
   The legacy `GET/PUT /state` routes alias only the Default Project and are
   unused by the island. `on_mount` fetches `/projects`; auto-selection then loads the active

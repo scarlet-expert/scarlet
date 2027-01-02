@@ -2,7 +2,7 @@
 /// Pure data. State derives web.Wire (+ Default) for the v4 dispatch bounds
 /// (S: Wire + Storable); wire mirrors keep JSON field names identical to the
 /// server API and the pure engine so /projects, /projects/{id}/state, /wizard,
-/// /chat and /fixture/golden stay compatible. The engine (server/expert.blood)
+/// /chat and /fixture/golden stay compatible. The engine (engine/expert.blood)
 /// stays pure and shared; conversions happen at the engine boundary in
 /// reduce.blood.
 ///

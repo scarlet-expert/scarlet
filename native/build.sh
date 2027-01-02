@@ -20,7 +20,7 @@ BLOOD_WASM_LD="${BLOOD_WASM_LD:-$WASI_SDK/bin/wasm-ld}"
 STAGE="$BLOOD_REPO/.blood/ui-preview"
 
 mkdir -p "$STAGE/pkg/preview"
-cp "$ROOT/server/expert.blood" "$STAGE/pkg/preview/expert.blood"
+cp "$ROOT/engine/expert.blood" "$STAGE/pkg/preview/expert.blood"
 
 cd "$BLOOD_REPO"
 BLOOD="$BLOOD" \

@@ -11,8 +11,8 @@ cd "$(dirname "$0")"
 ROOT="$(cd .. && pwd)"
 if [ -f "$ROOT/.env" ]; then . "$ROOT/.env"; fi
 
-# Stage the pure shared engine (single source of truth: ../server/expert.blood).
-cp ../server/expert.blood expert.blood
+# Stage the pure shared engine (single source of truth: ../engine/expert.blood).
+cp ../engine/expert.blood expert.blood
 
 export PATH="$HOME/.blood/bin:$PATH"
 if [ -n "${WASI_SDK:-}" ]; then export PATH="$WASI_SDK/bin:$PATH"; fi
